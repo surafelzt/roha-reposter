@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { publishOne, healthCheck } from '../src/publisher.js';
-import { setSetting } from '../src/db.js';
+import { publishOne, healthCheck, kickReader } from '../src/publisher.js';
+import { setSetting, setState, getSettings } from '../src/db.js';
 import { makeDb } from './core_helpers.js';
 
 const env0 = { OWNER_ID: '111', REPOSTER_BOT_TOKEN: 'TOKEN', CHANNEL_ID: '@c', PUBLIC_URL: 'https://x.dev' };
@@ -97,4 +97,39 @@ test('health: no false alarm early in the morning, alarm later the same morning'
   await healthCheck(env, new Date('2026-11-18T05:40:00Z')); // 08:40 Addis, reader still silent
   assert.equal(sent.length, 1);
   assert.match(sent[0].body.text, /hasn't run/);
+});
+
+test('kickReader starts the reader only when it is quiet in the window', async () => {
+  const env = { DB: makeDb(), GH_TOKEN: 'gh', GH_REPO: 'me/repo' };
+  const t = Math.floor(NOW.getTime() / 1000);
+  const calls = [];
+  globalThis.fetch = async (url, opts) => { calls.push({ url: String(url), opts }); return new Response(null, { status: 204 }); };
+
+  assert.equal(await kickReader({ DB: env.DB }, NOW), 'off');            // no token: nothing
+  await setState(env, 'heartbeat', t - 60);
+  assert.equal(await kickReader(env, NOW), 'alive');                      // ran 1 min ago
+  await setState(env, 'heartbeat', t - 20 * 60);
+  assert.equal(await kickReader(env, NOW), 'kicked');                     // quiet 20 min: start it
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, 'https://api.github.com/repos/me/repo/actions/workflows/reposter.yml/dispatches');
+  assert.equal(JSON.parse(calls[0].opts.body).ref, 'main');
+  assert.equal(calls[0].opts.headers.Authorization, 'Bearer gh');
+  assert.equal(await kickReader(env, new Date(NOW.getTime() + 5 * 60e3)), 'wait'); // no second start within 15 min
+  assert.equal(calls.length, 1);
+
+  // 23:00 Addis (20:00 UTC) is outside 06:00-22:00; 21:55 is too close to the end
+  assert.equal(await kickReader(env, new Date('2026-11-18T20:00:00Z')), 'outside');
+  assert.equal(await kickReader(env, new Date('2026-11-18T18:55:00Z')), 'outside');
+  await setSetting(env, 'running', false);
+  assert.equal(await kickReader(env, new Date(NOW.getTime() + 60 * 60e3)), 'stopped');
+  assert.equal(calls.length, 1);
+  assert.equal(typeof (await getSettings(env)).last_kick, 'number');
+});
+
+test('kickReader logs a GitHub error and does not throw', async () => {
+  const env = { DB: makeDb(), GH_TOKEN: 'bad', GH_REPO: 'me/repo' };
+  globalThis.fetch = async () => new Response('{"message":"Bad credentials"}', { status: 401 });
+  assert.equal(await kickReader(env, NOW), 'error');
+  const row = env.DB.raw.prepare("SELECT msg FROM log ORDER BY id DESC LIMIT 1").get();
+  assert.match(row.msg, /HTTP 401/);
 });

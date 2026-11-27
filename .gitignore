@@ -4,7 +4,6 @@ config.json
 state.json
 .env
 __pycache__/
-# The Worker folder is deployed from the Codespace but never committed (it lists the source channels).
-worker/
+# worker/ is public now: the source list lives only in the database. GitHub deploys it (deploy-worker.yml).
 node_modules/
 .wrangler/

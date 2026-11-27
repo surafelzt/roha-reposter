@@ -1,4 +1,4 @@
-// Cron jobs: publisher (1 post per tick), webhook check, health alert, price sync, log trim.
+// Cron jobs: publisher (1 post per tick), webhook check, health alert, reader restart, price sync, log trim.
 import { getSettings, setSetting, logEvent, getState, getDaily, nowSec } from './db.js';
 import { tg, TgError, notifyOwner } from './telegram.js';
 import { addisNow, decideSound, buildButtons, inWindow, agoText, hhmmToMin } from './util.js';
@@ -9,6 +9,7 @@ export async function runCron(env, ctx) {
     ['publish', publishOne],
     ['webhooks', ensureWebhooks],
     ['health', healthCheck],
+    ['kick', kickReader],
     ['prices', syncPricesJob],
     ['trim', trimLog],
   ];
@@ -168,6 +169,40 @@ export async function healthCheck(env, now = new Date()) {
   if (!problems.length) return;
   await setSetting(env, 'last_health_alert', t);
   await notifyOwner(env, problems.join('\n'));
+}
+
+// GitHub's timer often starts the reader late or skips it. If the reader has been quiet for 5 min
+// inside the collect window, ask GitHub to start it now. Needs GH_TOKEN (fine-grained, Actions:
+// read and write, this repo only) and GH_REPO ("owner/repo"). Without them this does nothing.
+export async function kickReader(env, now = new Date()) {
+  if (!env.GH_TOKEN || !env.GH_REPO) return 'off';
+  const s = await getSettings(env);
+  if (!s.running) return 'stopped';
+  const { minutes } = addisNow(now);
+  if (!inWindow(minutes, s.collect_start, s.collect_end)) return 'outside';
+  const end = hhmmToMin(s.collect_end);
+  if (end !== null && (end - minutes + 1440) % 1440 <= 10) return 'outside'; // a run started now would stop at once
+  const t = Math.floor(now.getTime() / 1000);
+  const beat = Number(await getState(env, 'heartbeat', 0)) || 0;
+  if (t - beat < 5 * 60) return 'alive';
+  if (s.last_kick && t - s.last_kick < 15 * 60) return 'wait'; // a started run needs a few minutes to report in
+  await setSetting(env, 'last_kick', t);
+  const r = await fetch(`https://api.github.com/repos/${env.GH_REPO}/actions/workflows/reposter.yml/dispatches`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${env.GH_TOKEN}`,
+      Accept: 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28',
+      'User-Agent': 'roha-reposter-worker',
+    },
+    body: JSON.stringify({ ref: 'main' }),
+  });
+  if (!r.ok) {
+    await logEvent(env, 'error', `start reader: GitHub HTTP ${r.status}`);
+    return 'error';
+  }
+  await logEvent(env, 'info', 'reader was quiet, started it');
+  return 'kicked';
 }
 
 // Sync the price list for the answer bot (about once an hour).

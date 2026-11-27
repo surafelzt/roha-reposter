@@ -19,6 +19,8 @@ CHANNEL_ID = "@rohatools"
 # Your Worker address, e.g. https://roha-reposter.<your-subdomain>.workers.dev
 PUBLIC_URL = "https://roha-reposter.makidazelalemt.workers.dev"
 FB_API_VERSION = "v26.0"
+# Reader repo the Worker restarts when GitHub's timer is late (needs the GH_TOKEN secret).
+GH_REPO = "surafelzt/roha-reposter"
 
 # Secrets are NOT stored in this file. Set each one with:
 #   npx wrangler secret put <NAME>
@@ -34,3 +36,4 @@ FB_API_VERSION = "v26.0"
 #   ANSWER_WEBHOOK_SECRET
 #   GEMINI_API_KEY
 #   PRICES_URL   (optional)
+#   GH_TOKEN     (optional: lets the Worker restart the reader)
