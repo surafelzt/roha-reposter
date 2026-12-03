@@ -38,7 +38,8 @@ export const LOCATION = {
 };
 
 export const UNDERSTAND_PROMPT = `You read one customer message sent to ROHA Tools, a hardware and power-tools shop in Addis Ababa. The message may be Amharic, English or mixed.
-Return ONLY JSON: {"intent":"price"|"search"|"greeting"|"location"|"other","keywords":["..."],"keywords_am":["..."]}
+Return ONLY JSON: {"intent":"price"|"search"|"greeting"|"location"|"other","lang":"am"|"en","keywords":["..."],"keywords_am":["..."]}
+- lang: "am" if the customer writes Amharic, in Amharic letters OR in English letters (e.g. "selam", "sint new", "drill alachu?", "yet nachu"). "en" only for real English sentences. Only product or brand names -> "am".
 - keywords: 1-5 short English product words a shop list would use (brand, product type, size/model), e.g. ["bosch","drill","13mm"]. Translate Amharic product words to English.
 - keywords_am: the Amharic product words as written, if any.
 - Never add prices. Never guess a brand that is not in the message.

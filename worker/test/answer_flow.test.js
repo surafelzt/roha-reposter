@@ -101,7 +101,7 @@ test('not found: NOT_FOUND to customer + DM to owner', async () => {
   await handleAnswerUpdate(bmsg('crane'), env, {}, deps);
   const r = replies(sent);
   assert.equal(r.length, 2);
-  assert.match(r[0].body.text, /couldn't find/);
+  assert.match(r[0].body.text, /ይቅርታ/); // product word only -> Amharic
   assert.equal(r[1].body.chat_id, '111');
   assert.match(r[1].body.text, /Couldn't answer a customer: crane/);
 });
@@ -233,4 +233,28 @@ test('syncPrices skips the upsert when the list did not change', async () => {
   const r = await syncPrices(s.env, { ...s.deps, ...feed(body) });
   assert.equal(r.unchanged, true);
   assert.equal(s.env.DB.prices.size, 0);
+});
+
+test('Amharic in English letters -> Amharic reply, English product name', async () => {
+  const { env, deps, sent } = setup({ rows: DRILL, gemini: { intent: 'price', keywords: ['bosch', 'drill'], keywords_am: [] } });
+  await handleAnswerUpdate(bmsg('selam bosch drill sint new?'), env, {}, deps);
+  const t = replies(sent)[0].body.text;
+  assert.match(t, /ያሉን ዕቃዎች/);
+  assert.match(t, /<b>Bosch Drill 13mm<\/b> — 8,500 ብር/);
+  assert.equal(env.DB.chats.get('5').lang, 'am');
+});
+
+test('AI decides when the words alone are unsure', async () => {
+  let s = setup({ rows: DRILL, gemini: { intent: 'price', lang: 'am', keywords: ['drill'], keywords_am: [] } });
+  await handleAnswerUpdate(bmsg('drill yemigegn?'), s.env, {}, s.deps);
+  assert.match(replies(s.sent)[0].body.text, /ብር/);
+  s = setup({ rows: DRILL, gemini: { intent: 'price', lang: 'en', keywords: ['drill'], keywords_am: [] } });
+  await handleAnswerUpdate(bmsg('drill 13mm cordless?'), s.env, {}, s.deps);
+  assert.match(replies(s.sent)[0].body.text, /ETB/);
+});
+
+test('real English -> English reply', async () => {
+  const { env, deps, sent } = setup({ rows: DRILL, gemini: { intent: 'price', lang: 'am', keywords: ['drill'], keywords_am: [] } });
+  await handleAnswerUpdate(bmsg('how much is the bosch drill?'), env, {}, deps);
+  assert.match(replies(sent)[0].body.text, /Here's what we have:[\s\S]*8,500 ETB/);
 });

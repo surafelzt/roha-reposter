@@ -12,13 +12,39 @@ const MAX_PRICE_ROWS = 3000; // keeps D1 batches under the 50 subrequest limit
 
 // ---------- pure helpers ----------
 
-// Amharic if any Ethiopic character, else English.
-export function detectLang(text) {
-  return /[ሀ-፿]/.test(String(text || '')) ? 'am' : 'en';
-}
-
 function tokens(text) {
   return String(text || '').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+}
+
+// Amharic typed in English letters ("selam sint new", "drill alachu?").
+const AM_LATIN = new Set([
+  'selam', 'salam', 'selamnew', 'sint', 'snt', 'sintnew', 'sntnew', 'waga', 'wagaw', 'wagu', 'wagachu', 'wagachihu',
+  'alachu', 'alachihu', 'alachuh', 'alachehu', 'alew', 'alle', 'ale', 'aleh', 'alesh', 'alen', 'alu',
+  'yelem', 'yellem', 'yelm', 'efelgalehu', 'ifelgalehu', 'efeligalehu', 'efelegalehu', 'ifeligalehu', 'felgalehu', 'efelgalew',
+  'ishi', 'eshi', 'isshi', 'awo', 'awon', 'aydelem', 'betam', 'ameseginalehu', 'amesegnalehu', 'amesegnalew', 'amesegnalu',
+  'endet', 'indet', 'endemin', 'indemin', 'endeminal', 'nachu', 'nachihu', 'neh', 'nesh', 'yihe', 'yhe', 'yihen', 'yezih',
+  'yalew', 'yalachu', 'lemin', 'minale', 'minew', 'meche', 'bota', 'botaw', 'adrasha', 'adrashachu', 'adrashaw', 'dehna',
+  'tenayistilign', 'tenaystilgn', 'tadias', 'tadiyas', 'eski', 'iski', 'ebakih', 'ebakesh', 'ebakwo', 'ebakon',
+  'lakilign', 'laklgn', 'lakulign', 'yilakulign', 'kifiya', 'yaskefelal', 'yeskefelal', 'yigegnal', 'yigegnalu',
+  'yemigegnew', 'yemitegegnew', 'egziabher', 'egzer',
+]);
+
+// Plain English words. Brand and product words alone ("bosch drill") are not proof of English.
+const EN_WORDS = new Set([
+  'the', 'is', 'are', 'do', 'does', 'did', 'you', 'your', 'have', 'has', 'how', 'much', 'many', 'what', 'which', 'where',
+  'when', 'price', 'prices', 'cost', 'please', 'need', 'want', 'can', 'could', 'would', 'i', 'im', 'my', 'me', 'available',
+  'thanks', 'thank', 'hello', 'hi', 'hey', 'good', 'morning', 'afternoon', 'evening', 'there', 'this', 'that', 'these',
+  'it', 'for', 'and', 'with', 'of', 'to', 'buy', 'order', 'delivery', 'deliver', 'shop', 'store', 'any', 'located', 'location', 'address',
+]);
+
+// 'am' for Amharic letters or Amharic typed in English letters, 'en' for real English, '' when unsure.
+export function detectLang(text) {
+  const s = String(text || '');
+  if (/[ሀ-፿]/.test(s)) return 'am';
+  const t = tokens(s);
+  if (t.some((w) => AM_LATIN.has(w))) return 'am';
+  if (t.some((w) => EN_WORDS.has(w))) return 'en';
+  return '';
 }
 
 const GREETING_PHRASES = new Set([
@@ -73,7 +99,8 @@ export function scoreRows(rows, keywords, limit = 3) {
 export function buildReply({ lang = 'am', kind = 'text', rows = [], settings = {} } = {}) {
   const l = lang === 'en' ? 'en' : 'am';
   if (!rows.length) return T.NOT_FOUND[l];
-  const lines = rows.map((r) => T.fill(T.LINE[l], { name: escapeHtml(r.name_am && l === 'am' ? r.name_am : r.name), price: formatPrice(r.price) }));
+  // Product names always in English, also in Amharic replies.
+  const lines = rows.map((r) => T.fill(T.LINE[l], { name: escapeHtml(r.name || r.name_am), price: formatPrice(r.price) }));
   const phone = escapeHtml(settings.phone_display || '0989897171');
   const head = T.FOUND_HEAD[kind === 'photo' ? 'photo' : 'text'][l];
   return `${head}\n${lines.join('\n')}\n\n${T.fill(T.FOOTER[l], { phone_display: phone })}`;
@@ -276,7 +303,8 @@ async function understandText(env, d, text) {
   const prompt = T.UNDERSTAND_PROMPT.replace('<<<TEXT>>>', () => String(text).slice(0, 500));
   const r = await geminiJson(env, d, [{ text: prompt }]);
   if (!r) return null;
-  return { intent: String(r.intent || 'other'), keywords: cleanKeywords([...(r.keywords || []), ...(r.keywords_am || [])]) };
+  const lang = r.lang === 'en' || r.lang === 'am' ? r.lang : '';
+  return { intent: String(r.intent || 'other'), lang, keywords: cleanKeywords([...(r.keywords || []), ...(r.keywords_am || [])]) };
 }
 
 function toBase64(buf) {
@@ -364,8 +392,10 @@ async function composeReply(msg, env, d, settings, token) {
   if (!text && !hasPhoto) return null; // stickers, voice etc: stay quiet
   const chatId = msg.chat.id;
   const known = await getChat(env, chatId);
-  const lang = text ? detectLang(text) : (known?.lang === 'en' ? 'en' : 'am');
-  if (text && known?.lang !== lang) await touchChat(env, chatId, 'lang', lang);
+  // Amharic unless the customer clearly writes English. Unsure -> this chat's last language, else Amharic.
+  const sure = detectLang(text);
+  let lang = sure || (known?.lang === 'en' ? 'en' : 'am');
+  if (sure && known?.lang !== sure) await touchChat(env, chatId, 'lang', sure);
 
   if (!hasPhoto) {
     if (isGreeting(text)) return { text: T.GREETING[lang] };
@@ -381,6 +411,10 @@ async function composeReply(msg, env, d, settings, token) {
     if (text) keywords = cleanKeywords([...keywords, ...fallbackKeywords(text)]);
   } else {
     const u = await understandText(env, d, text);
+    if (!sure && u && u.lang) {
+      lang = u.lang;
+      if (known?.lang !== lang) await touchChat(env, chatId, 'lang', lang);
+    }
     if (u && u.intent === 'greeting') return { text: T.GREETING[lang] };
     if (u && u.intent === 'location') return { text: locationReply(lang, settings) };
     // "ok thanks", "I'll come tomorrow"...: not a product question, stay quiet (owner sees the chat).

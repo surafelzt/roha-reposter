@@ -6,7 +6,12 @@ test('detectLang', () => {
   assert.equal(detectLang('ሰላም'), 'am');
   assert.equal(detectLang('bosch drill ዋጋ'), 'am');
   assert.equal(detectLang('hello'), 'en');
-  assert.equal(detectLang(''), 'en');
+  assert.equal(detectLang('do you have bosch drill?'), 'en');
+  assert.equal(detectLang('selam sint new'), 'am');
+  assert.equal(detectLang('Drill alachu?'), 'am');
+  assert.equal(detectLang('selam, drill price?'), 'am'); // Amharic words win
+  assert.equal(detectLang('bosch gsb 13'), ''); // only product words: unsure
+  assert.equal(detectLang(''), '');
 });
 
 test('isGreeting', () => {
@@ -89,4 +94,11 @@ test('parsePricesPayload CSV semicolon and "sell price"; broken input gives []',
   assert.deepEqual(parsePricesPayload('<html>error</html>'), []);
   assert.deepEqual(parsePricesPayload('code,name\nA,B'), []); // no price column
   assert.deepEqual(parsePricesPayload('[broken'), []);
+});
+
+test('buildReply: product names stay English in Amharic replies', () => {
+  const t = buildReply({ lang: 'am', rows: [{ name: 'Bosch Drill', name_am: 'ቦሽ ድሪል', price: 100 }], settings: {} });
+  assert.match(t, /Bosch Drill/);
+  assert.doesNotMatch(t, /ቦሽ ድሪል/);
+  assert.match(t, /ያሉን ዕቃዎች/);
 });
