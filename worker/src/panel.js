@@ -3,6 +3,7 @@ import { getSettings, setSetting, getDaily, getState, nowSec } from './db.js';
 import { tg, TgError } from './telegram.js';
 import { addisNow, agoText } from './util.js';
 import { fbConfigured } from './facebook.js';
+import { lookupForward } from './lookup.js';
 
 // Limits shown in the Limits view: [code, setting key, label, step, min, max]
 export const LIMITS = [
@@ -149,7 +150,7 @@ async function editView(env, chatId, msgId, view) {
 const send = (env, chatId, text, markup) =>
   tg(env.REPOSTER_BOT_TOKEN, 'sendMessage', { chat_id: chatId, text, ...(markup ? { reply_markup: markup } : {}) });
 
-const HELP = 'Commands:\n/panel - open the control panel\n/status - short status\n/cancel - stop what I asked you to type\n/help - this list';
+const HELP = 'Commands:\n/panel - open the control panel\n/status - short status\n/cancel - stop what I asked you to type\n/help - this list\n\nForward me any post from your channel and I tell you which channel it came from and when.';
 
 // ---------- entry point ----------
 
@@ -185,6 +186,10 @@ async function handleMessage(msg, env) {
     return void (await send(env, chatId, v.text));
   }
   if (cmd === '/help') return void (await send(env, chatId, HELP));
+
+  // A forwarded post: say which channel it came from and when.
+  const found = await lookupForward(env, msg);
+  if (found) return void (await send(env, chatId, found));
 
   if (s.await_input === 'add_source' && text) {
     const name = normalizeSource(text);

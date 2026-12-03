@@ -269,6 +269,7 @@ class Run:
 
         item = {"name": name or "New item", "caption_html": caption_html, "file_ids": file_ids,
                 "source": source, "src_link": post_link(source, msgs[0]),
+                "src_at": int(msgs[0].date.timestamp()) if getattr(msgs[0], "date", None) else None,
                 "risky": risky, "notes": notes, "hash": h}
         await asyncio.to_thread(self.worker.add_item, item)
         self.hashes.append([h, time.time()])

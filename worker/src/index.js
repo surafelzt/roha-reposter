@@ -51,9 +51,10 @@ async function readerItem(request, env, ctx) {
   const status = pending ? 'pending_approval' : 'queued';
   const notes = Array.isArray(b.notes) ? b.notes.join('\n') : String(b.notes ?? '');
   const res = await env.DB.prepare(
-    'INSERT INTO queue (created_at, status, name, caption_html, file_ids, source, src_link, risky, notes, hash) VALUES (?,?,?,?,?,?,?,?,?,?)',
+    'INSERT INTO queue (created_at, status, name, caption_html, file_ids, source, src_link, risky, notes, hash, src_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
   ).bind(nowSec(), status, String(b.name ?? '').slice(0, 200), b.caption_html, JSON.stringify(ids),
-    String(b.source ?? ''), String(b.src_link ?? ''), risky, notes.slice(0, 1000), String(b.hash ?? '')).run();
+    String(b.source ?? ''), String(b.src_link ?? ''), risky, notes.slice(0, 1000), String(b.hash ?? ''),
+    Number(b.src_at) > 0 ? Math.floor(Number(b.src_at)) : null).run();
   const id = res.meta?.last_row_id;
   if (pending) {
     const item = { id, name: b.name, file_ids: ids, source: b.source, src_link: b.src_link, risky, notes };

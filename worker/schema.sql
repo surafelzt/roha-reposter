@@ -6,8 +6,10 @@ CREATE TABLE IF NOT EXISTS queue (
   name TEXT, caption_html TEXT, file_ids TEXT NOT NULL,  -- JSON array of Telegram photo file_ids (1..10)
   source TEXT, src_link TEXT, risky INTEGER DEFAULT 0, notes TEXT, hash TEXT,
   posted_at INTEGER, channel_msg_id INTEGER, silent INTEGER, fb_post_id TEXT,
-  error TEXT, tries INTEGER DEFAULT 0, approval_chat_id INTEGER, approval_msg_id INTEGER
+  error TEXT, tries INTEGER DEFAULT 0, approval_chat_id INTEGER, approval_msg_id INTEGER,
+  src_at INTEGER                   -- when the supplier posted it (unix seconds); added 3 Dec 2026
 );
+-- Existing databases: ALTER TABLE queue ADD COLUMN src_at INTEGER;
 CREATE INDEX IF NOT EXISTS queue_status ON queue(status, id);
 CREATE TABLE IF NOT EXISTS reader_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS daily (day TEXT PRIMARY KEY, posted INTEGER DEFAULT 0, loud INTEGER DEFAULT 0,
