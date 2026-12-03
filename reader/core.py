@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 
 import imagehash
 import requests
-from PIL import Image
+from PIL import Image, ImageFilter
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 log = logging.getLogger("roha")
@@ -152,13 +152,18 @@ _WM = {}
 
 
 def add_watermark(data, settings, path=None):
-    """Faint ROHA logo + phone number across the middle. Returns JPEG bytes."""
+    """ROHA logo + phone number across the middle, white with a dark outline so it shows on light
+    and dark photos (the robots get clean copies, so it can be strong). Returns JPEG bytes."""
     if not settings.get("watermark", True):
         return data
     path = path or os.path.join(HERE, "watermark.png")
     try:
         if path not in _WM:
-            _WM[path] = Image.open(path).convert("RGBA")
+            a = Image.open(path).convert("RGBA").getchannel("A")
+            badge = Image.new("RGBA", a.size, (0, 0, 0, 0))
+            badge.paste((20, 20, 20, 255), (0, 0), a.filter(ImageFilter.MaxFilter(9)))  # outline
+            badge.paste((255, 255, 255, 255), (0, 0), a)
+            _WM[path] = badge
         badge = _WM[path]
         img = Image.open(io.BytesIO(data)).convert("RGB")
         W, H = img.size
@@ -166,7 +171,7 @@ def add_watermark(data, settings, path=None):
         w = int(min(W * size, min(W, H) * size * 1.3))
         h = round(badge.height * w / badge.width)
         b = badge.resize((w, h), Image.LANCZOS)
-        opacity = float(settings.get("watermark_opacity", 0.15))
+        opacity = float(settings.get("watermark_opacity", 0.45))
         b.putalpha(b.getchannel("A").point(lambda v: int(v * opacity)))
         img.paste(b, ((W - w) // 2, (H - h) // 2), b)
         out = io.BytesIO()
