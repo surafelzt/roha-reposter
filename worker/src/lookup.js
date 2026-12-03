@@ -69,21 +69,24 @@ export function describe(row, env) {
   return lines.join('\n');
 }
 
+// The posted row that holds channel message msgId. channel_msg_id is an album's first message; the rest follow it.
+export async function findPosted(env, msgId) {
+  const row = await env.DB.prepare(
+    "SELECT * FROM queue WHERE status = 'posted' AND channel_msg_id <= ? AND channel_msg_id > ? ORDER BY channel_msg_id DESC LIMIT 1",
+  ).bind(msgId, msgId - 10).first();
+  if (!row) return null;
+  let n = 1;
+  try { n = JSON.parse(row.file_ids).length || 1; } catch { /* keep 1 */ }
+  return msgId - row.channel_msg_id < n ? row : null;
+}
+
 // Reply text for a forwarded message, or null when the message is not a forward from a channel.
 export async function lookupForward(env, msg) {
   const f = forwardedFrom(msg);
   if (!f) return null;
   let row = null;
   if (isOurChannel(f, env.CHANNEL_ID)) {
-    // channel_msg_id is the first message of an album; the others follow it.
-    row = await env.DB.prepare(
-      "SELECT * FROM queue WHERE status = 'posted' AND channel_msg_id <= ? AND channel_msg_id > ? ORDER BY channel_msg_id DESC LIMIT 1",
-    ).bind(f.msgId, f.msgId - 10).first();
-    if (row) {
-      let n = 1;
-      try { n = JSON.parse(row.file_ids).length || 1; } catch { /* keep 1 */ }
-      if (f.msgId - row.channel_msg_id >= n) row = null;
-    }
+    row = await findPosted(env, f.msgId);
     if (!row) {
       return "🔎 I couldn't find this post in my records.\nIt was probably posted before 18 Nov (old reposter) or posted by hand.";
     }

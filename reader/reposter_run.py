@@ -266,11 +266,14 @@ class Run:
         finals = [add_watermark(p, cfg) for p in clean[:10]]
         file_ids = await asyncio.to_thread(
             upload_photos, self.env["REPOSTER_BOT_TOKEN"], self.env["STORAGE_CHAT_ID"], finals)
+        # Clean copies for the Jiji/Marketplace robots, so they never have to remove our watermark.
+        clean_ids = file_ids if finals == clean[:10] else await asyncio.to_thread(
+            upload_photos, self.env["REPOSTER_BOT_TOKEN"], self.env["STORAGE_CHAT_ID"], clean[:10])
 
         item = {"name": name or "New item", "caption_html": caption_html, "file_ids": file_ids,
                 "source": source, "src_link": post_link(source, msgs[0]),
                 "src_at": int(msgs[0].date.timestamp()) if getattr(msgs[0], "date", None) else None,
-                "risky": risky, "notes": notes, "hash": h}
+                "risky": risky, "notes": notes, "hash": h, "clean_file_ids": clean_ids}
         await asyncio.to_thread(self.worker.add_item, item)
         self.hashes.append([h, time.time()])
         return "post queued", True

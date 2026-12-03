@@ -82,3 +82,33 @@ test('panel answers a forward from the owner only', async () => {
   assert.equal(sent.length, 1);
   assert.match(sent[0].text, /From: @someshop/);
 });
+
+test('robot endpoint: clean photos by channel message, READER_KEY only', async () => {
+  const { default: worker } = await import('../src/index.js');
+  const env = { ...env0(), READER_KEY: 'rk', IMG_SIGN_KEY: 'sig', PUBLIC_URL: 'https://w.dev' };
+  add(env, { channel_msg_id: 200, file_ids: ['m1', 'm2'] });
+  env.DB.raw.prepare("UPDATE queue SET clean_file_ids = ? WHERE channel_msg_id = 200").run(JSON.stringify(['c1', 'c2']));
+  add(env, { channel_msg_id: 150 }); // older post, no clean copy
+  const get = (msg, key = 'rk') => worker.fetch(new Request(`https://w.dev/api/reader/post?msg=${msg}`, { headers: { Authorization: `Bearer ${key}` } }), env, { waitUntil() {} });
+
+  assert.equal((await get(201, 'wrong')).status, 401);
+  const r = await (await get(201)).json();                       // 2nd photo of the album
+  assert.equal(r.clean, true);
+  assert.equal(r.photos.length, 2);
+  assert.match(r.photos[0], /^https:\/\/w\.dev\/img\/c1\?s=[0-9a-f]{32}$/);
+  assert.equal((await (await get(150)).json()).clean, false);
+  assert.equal((await get(999)).status, 404);
+});
+
+test('reader item keeps clean_file_ids only when valid', async () => {
+  const { default: worker } = await import('../src/index.js');
+  const env = { ...env0(), READER_KEY: 'rk' };
+  const post = (body) => worker.fetch(new Request('https://w.dev/api/reader/item', {
+    method: 'POST', headers: { Authorization: 'Bearer rk', 'content-type': 'application/json' }, body: JSON.stringify(body),
+  }), env, { waitUntil() {} });
+  await post({ file_ids: ['w1'], caption_html: 'x', clean_file_ids: ['c1'] });
+  await post({ file_ids: ['w2'], caption_html: 'x', clean_file_ids: [5] });
+  const rows = env.DB.raw.prepare('SELECT clean_file_ids FROM queue ORDER BY id').all();
+  assert.equal(rows[0].clean_file_ids, '["c1"]');
+  assert.equal(rows[1].clean_file_ids, null);
+});

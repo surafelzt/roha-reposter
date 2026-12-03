@@ -6,6 +6,8 @@ import { handleAnswerUpdate } from './answer.js';
 import { runCron } from './publisher.js';
 import { hmacSig, safeEqual, readerAuthOk } from './util.js';
 import { fetchTgFile } from './telegram.js';
+import { findPosted } from './lookup.js';
+import { signedImgUrl } from './facebook.js';
 
 const json = (obj, status = 200) =>
   new Response(JSON.stringify(obj), { status, headers: { 'content-type': 'application/json' } });
@@ -50,11 +52,13 @@ async function readerItem(request, env, ctx) {
   const pending = s.approval_mode || (risky && !s.auto_publish_risky);
   const status = pending ? 'pending_approval' : 'queued';
   const notes = Array.isArray(b.notes) ? b.notes.join('\n') : String(b.notes ?? '');
+  const clean = Array.isArray(b.clean_file_ids) && b.clean_file_ids.length >= 1 && b.clean_file_ids.length <= 10
+    && b.clean_file_ids.every((x) => typeof x === 'string' && x) ? JSON.stringify(b.clean_file_ids) : null;
   const res = await env.DB.prepare(
-    'INSERT INTO queue (created_at, status, name, caption_html, file_ids, source, src_link, risky, notes, hash, src_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+    'INSERT INTO queue (created_at, status, name, caption_html, file_ids, source, src_link, risky, notes, hash, src_at, clean_file_ids) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
   ).bind(nowSec(), status, String(b.name ?? '').slice(0, 200), b.caption_html, JSON.stringify(ids),
     String(b.source ?? ''), String(b.src_link ?? ''), risky, notes.slice(0, 1000), String(b.hash ?? ''),
-    Number(b.src_at) > 0 ? Math.floor(Number(b.src_at)) : null).run();
+    Number(b.src_at) > 0 ? Math.floor(Number(b.src_at)) : null, clean).run();
   const id = res.meta?.last_row_id;
   if (pending) {
     const item = { id, name: b.name, file_ids: ids, source: b.source, src_link: b.src_link, risky, notes };
@@ -82,6 +86,17 @@ async function readerState(request, env) {
   await setState(env, 'heartbeat', nowSec());
   if (b.stats && typeof b.stats === 'object') await setState(env, 'last_stats', b.stats);
   return json({ ok: true });
+}
+
+// For the Jiji / Marketplace robots: the photos of channel post N without the ROHA watermark.
+// clean:false = an older post with no clean copy; the robot then uses its own way.
+async function readerPost(url, env) {
+  const row = await findPosted(env, Number(url.searchParams.get('msg')) || 0);
+  if (!row) return json({ found: false }, 404);
+  let ids = [];
+  try { ids = JSON.parse(row.clean_file_ids || '[]'); } catch { /* none */ }
+  const photos = await Promise.all(ids.map((id) => signedImgUrl(env, id)));
+  return json({ found: true, clean: photos.length > 0, name: row.name, caption_html: row.caption_html, photos });
 }
 
 // ---------- signed photo proxy ----------
@@ -132,6 +147,8 @@ async function handleFetch(request, env, ctx) {
     if (method === 'GET' && path === '/api/reader/config') return readerConfig(env);
     if (method === 'POST' && path === '/api/reader/item') return readerItem(request, env, ctx);
     if (method === 'POST' && path === '/api/reader/state') return readerState(request, env);
+    // shortcut: robots use READER_KEY (it can also add posts); give them their own key if they ever run on a shared PC
+    if (method === 'GET' && path === '/api/reader/post') return readerPost(url, env);
     return text('not found', 404);
   }
 
