@@ -378,11 +378,35 @@ function readConnection(settings) {
   return c && typeof c === 'object' ? c : null;
 }
 
-async function notifyOwner(env, d, what, who) {
+// Tap-to-open link to a customer's chat (works for customers without a @username too).
+export function customerLink(userId, name, username) {
+  const label = escapeHtml(String(name || 'Customer').slice(0, 40));
+  const at = username ? ` (@${escapeHtml(String(username).slice(0, 40))})` : '';
+  return `<a href="tg://user?id=${encodeURIComponent(String(userId))}">${label}</a>${at}`;
+}
+
+// Remember a customer the bot could not answer, then alert the owner with a link to the chat.
+// chatId: in private chats Telegram uses the customer's user id as the chat id.
+async function notifyOwner(env, d, what, from, chatId, now) {
+  try {
+    await env.DB.prepare('INSERT INTO missed (chat_id, at, name, username, text) VALUES (?, ?, ?, ?, ?) ON CONFLICT(chat_id) DO UPDATE SET at = excluded.at, name = excluded.name, username = excluded.username, text = excluded.text')
+      .bind(String(chatId), now, String(from.first_name || '').slice(0, 60), from.username || null, String(what).slice(0, 200)).run();
+  } catch { /* the alert still goes out */ }
   if (!env.OWNER_ID) return;
   try {
-    await d.tg(env.ANSWER_BOT_TOKEN, 'sendMessage', { chat_id: env.OWNER_ID, text: `🤖 Couldn't answer a customer: ${String(what).slice(0, 200)}${who ? ` (from ${String(who).slice(0, 40)})` : ''}` });
+    await d.tg(env.ANSWER_BOT_TOKEN, 'sendMessage', {
+      chat_id: env.OWNER_ID, parse_mode: 'HTML',
+      text: `🤖 Couldn't answer ${customerLink(chatId, from.first_name, from.username)} (tap the name to open the chat):\n"${escapeHtml(String(what).slice(0, 200))}"\n\nAll waiting customers: /missed`,
+    });
   } catch { /* owner may not have pressed /start yet */ }
+}
+
+// Text for /missed: customers still waiting for the owner, oldest first.
+export function missedList(rows, now) {
+  if (!rows.length) return '✅ No customers waiting. Everyone got an answer.';
+  const ago = (t) => { const m = Math.max(0, Math.round((now - t) / 60)); return m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`; };
+  const lines = rows.map((r, i) => `${i + 1}. ${customerLink(r.chat_id, r.name, r.username)}: "${escapeHtml(String(r.text || '').slice(0, 80))}" (${ago(r.at)})`);
+  return `🕓 ${rows.length} customer${rows.length > 1 ? 's' : ''} waiting for you (tap a name to open the chat):\n\n${lines.join('\n')}\n\nA customer leaves this list when you reply to them.`;
 }
 
 // Works out the reply text for one customer message. Returns {text, notify} or null for "no reply".
@@ -457,13 +481,21 @@ export async function handleAnswerUpdate(update, env, ctx, deps = {}) {
       if (msg.sender_business_bot) return; // a bot's own reply sent on the owner's behalf
       const conn = readConnection(settings);
       if (!conn || !conn.enabled || conn.can_reply === false || msg.business_connection_id !== conn.id) return;
-      if (fromOwner) { await touchChat(env, msg.chat.id, 'owner', d.now()); return; }
+      if (fromOwner) {
+        await touchChat(env, msg.chat.id, 'owner', d.now());
+        try { await env.DB.prepare('DELETE FROM missed WHERE chat_id = ?').bind(String(msg.chat.id)).run(); } catch { /* ignore */ }
+        return;
+      }
     } else {
       // Normal message to the answer bot itself.
       if (msg.chat.type && msg.chat.type !== 'private') return;
       if (fromOwner) {
-        if ((msg.text || '').trim().toLowerCase().startsWith('/start')) {
-          await d.tg(token, 'sendMessage', { chat_id: msg.chat.id, text: '✅ Notifications are on. I will message you here when I cannot answer a customer.' });
+        const cmd = (msg.text || '').trim().toLowerCase();
+        if (cmd.startsWith('/start')) {
+          await d.tg(token, 'sendMessage', { chat_id: msg.chat.id, text: '✅ Notifications are on. I will message you here when I cannot answer a customer.\nSend /missed to see every customer still waiting.' });
+        } else if (cmd.startsWith('/missed')) {
+          const { results } = await env.DB.prepare('SELECT chat_id, at, name, username, text FROM missed ORDER BY at LIMIT 30').bind().all();
+          await d.tg(token, 'sendMessage', { chat_id: msg.chat.id, parse_mode: 'HTML', text: missedList(results || [], d.now()) });
         }
         return;
       }
@@ -488,7 +520,7 @@ export async function handleAnswerUpdate(update, env, ctx, deps = {}) {
     if (bm) body.business_connection_id = msg.business_connection_id;
     await d.tg(token, 'sendMessage', body);
     await touchChat(env, msg.chat.id, 'bot', now);
-    if (out.notify) await notifyOwner(env, d, out.notify, msg.from.first_name);
+    if (out.notify) await notifyOwner(env, d, out.notify, msg.from, msg.chat.id, now);
   } catch (e) {
     await safeLog(d, env, 'error', `answer bot: ${String(e?.message || e).slice(0, 200)}`);
   }

@@ -7,7 +7,11 @@ import { handleAnswerUpdate, syncPrices } from '../src/answer.js';
 function fakeDB(priceRows = []) {
   const prices = new Map(priceRows.map((r) => [r.code, { updated_at: 0, ...r }]));
   const chats = new Map();
+  const missed = new Map();
   const run = (sql, a) => {
+    if (sql.startsWith('INSERT INTO missed')) { const [chat_id, at, name, username, text] = a; missed.set(chat_id, { chat_id, at, name, username, text }); return null; }
+    if (sql.startsWith('DELETE FROM missed')) { missed.delete(a[0]); return null; }
+    if (sql.startsWith('SELECT chat_id, at')) return { results: [...missed.values()].sort((x, y) => x.at - y.at) };
     if (sql.startsWith('SELECT chat_id')) return chats.get(a[0]) || null;
     if (sql.startsWith('INSERT INTO chats') && sql.includes('WHERE chats.last_bot_at')) {
       const c = chats.get(a[0]);
@@ -34,7 +38,7 @@ function fakeDB(priceRows = []) {
     throw new Error('unexpected sql ' + sql);
   };
   const stmt = (sql) => ({ bind: (...a) => ({ sql, a, first: async () => run(sql, a), all: async () => run(sql, a), run: async () => run(sql, a) }) });
-  return { prices, chats, prepare: stmt, batch: async (list) => { for (const s of list) await s.run(); } };
+  return { prices, chats, missed, prepare: stmt, batch: async (list) => { for (const s of list) await s.run(); } };
 }
 
 const BASE = { ANSWER_BOT_TOKEN: 'tok', OWNER_ID: '111', GEMINI_API_KEY: 'g' };
@@ -103,7 +107,10 @@ test('not found: NOT_FOUND to customer + DM to owner', async () => {
   assert.equal(r.length, 2);
   assert.match(r[0].body.text, /ይቅርታ/); // product word only -> Amharic
   assert.equal(r[1].body.chat_id, '111');
-  assert.match(r[1].body.text, /Couldn't answer a customer: crane/);
+  assert.match(r[1].body.text, /Couldn't answer <a href="tg:\/\/user\?id=5">Cust<\/a>/);
+  assert.match(r[1].body.text, /"crane"/);
+  assert.equal(r[1].body.parse_mode, 'HTML');
+  assert.equal(env.DB.missed.get('5').text, 'crane');
 });
 
 test('greeting and location templates (no Gemini needed)', async () => {
@@ -257,4 +264,19 @@ test('real English -> English reply', async () => {
   const { env, deps, sent } = setup({ rows: DRILL, gemini: { intent: 'price', lang: 'am', keywords: ['drill'], keywords_am: [] } });
   await handleAnswerUpdate(bmsg('how much is the bosch drill?'), env, {}, deps);
   assert.match(replies(sent)[0].body.text, /Here's what we have:[\s\S]*8,500 ETB/);
+});
+
+test('/missed lists waiting customers; owner reply removes them', async () => {
+  const { env, deps, sent } = setup({ rows: DRILL, gemini: { intent: 'search', keywords: ['crane'], keywords_am: [] } });
+  await handleAnswerUpdate(bmsg('crane <big>'), env, {}, deps);
+  const own = (text) => ({ message: { chat: { id: 111, type: 'private' }, from: { id: 111 }, text } });
+  await handleAnswerUpdate(own('/missed'), env, {}, deps);
+  let t = replies(sent).at(-1).body.text;
+  assert.match(t, /1 customer waiting/);
+  assert.match(t, /<a href="tg:\/\/user\?id=5">Cust<\/a>: "crane &lt;big&gt;"/);
+  // owner answers the customer from @Rohatool
+  await handleAnswerUpdate({ business_message: { business_connection_id: 'bc1', chat: { id: 5, type: 'private' }, from: { id: 111 }, text: 'we have it' } }, env, {}, deps);
+  await handleAnswerUpdate(own('/missed'), env, {}, deps);
+  t = replies(sent).at(-1).body.text;
+  assert.match(t, /No customers waiting/);
 });

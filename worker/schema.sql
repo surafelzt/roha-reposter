@@ -18,3 +18,5 @@ CREATE TABLE IF NOT EXISTS log (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER
 CREATE TABLE IF NOT EXISTS prices (code TEXT PRIMARY KEY, name TEXT NOT NULL, name_am TEXT, category TEXT,
   price INTEGER, stock INTEGER, updated_at INTEGER);
 CREATE TABLE IF NOT EXISTS chats (chat_id TEXT PRIMARY KEY, last_owner_at INTEGER, last_bot_at INTEGER, lang TEXT);
+-- Customers the answer bot could not answer; removed when the owner replies (added 3 Dec 2026).
+CREATE TABLE IF NOT EXISTS missed (chat_id TEXT PRIMARY KEY, at INTEGER, name TEXT, username TEXT, text TEXT);
