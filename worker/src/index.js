@@ -4,7 +4,7 @@ import { handleUpdate as panelUpdate, sendApproval } from './panel.js';
 import { callPage } from './pages.js';
 import { handleAnswerUpdate } from './answer.js';
 import { runCron } from './publisher.js';
-import { hmacSig, safeEqual, readerAuthOk } from './util.js';
+import { hmacSig, safeEqual, readerAuthOk, sha256Hex } from './util.js';
 import { fetchTgFile } from './telegram.js';
 import { findPosted } from './lookup.js';
 import { signedImgUrl } from './facebook.js';
@@ -142,13 +142,20 @@ async function handleFetch(request, env, ctx) {
     return text('ok');
   }
 
+  // The Jiji/Marketplace robots use their own read-only key; only its SHA-256 is stored (settings.robot_key_hash).
+  if (method === 'GET' && path === '/api/reader/post') {
+    const m = /^Bearer\s+(\S+)$/.exec(request.headers.get('Authorization') || '');
+    const hash = (await getSettings(env)).robot_key_hash;
+    const ok = readerAuthOk(request.headers.get('Authorization'), env.READER_KEY)
+      || Boolean(m && hash && safeEqual(await sha256Hex(m[1]), String(hash)));
+    return ok ? readerPost(url, env) : text('unauthorized', 401);
+  }
+
   if (path.startsWith('/api/reader/')) {
     if (!readerAuthOk(request.headers.get('Authorization'), env.READER_KEY)) return text('unauthorized', 401);
     if (method === 'GET' && path === '/api/reader/config') return readerConfig(env);
     if (method === 'POST' && path === '/api/reader/item') return readerItem(request, env, ctx);
     if (method === 'POST' && path === '/api/reader/state') return readerState(request, env);
-    // shortcut: robots use READER_KEY (it can also add posts); give them their own key if they ever run on a shared PC
-    if (method === 'GET' && path === '/api/reader/post') return readerPost(url, env);
     return text('not found', 404);
   }
 

@@ -92,6 +92,10 @@ test('robot endpoint: clean photos by channel message, READER_KEY only', async (
   const get = (msg, key = 'rk') => worker.fetch(new Request(`https://w.dev/api/reader/post?msg=${msg}`, { headers: { Authorization: `Bearer ${key}` } }), env, { waitUntil() {} });
 
   assert.equal((await get(201, 'wrong')).status, 401);
+  const { sha256Hex } = await import('../src/util.js');
+  env.DB.raw.prepare("INSERT INTO settings (key, value) VALUES ('robot_key_hash', ?)").run(JSON.stringify(await sha256Hex('robot1')));
+  assert.equal((await get(201, 'robot1')).status, 200);         // robots' own key
+  assert.equal((await get(201, 'robot2')).status, 401);
   const r = await (await get(201)).json();                       // 2nd photo of the album
   assert.equal(r.clean, true);
   assert.equal(r.photos.length, 2);

@@ -2,7 +2,7 @@
 // Rules: prices ONLY come from the D1 "prices" table. AI only extracts keywords.
 import { tg } from './telegram.js';
 import { getSettings, setSetting, logEvent } from './db.js';
-import { escapeHtml } from './util.js';
+import { escapeHtml, sha256Hex } from './util.js';
 import * as T from './answer_text.js';
 
 const GEMINI_MODELS = ['gemini-flash-lite-latest', 'gemini-flash-latest'];
@@ -261,10 +261,6 @@ export async function syncPrices(env, deps = {}) {
   return { count: rows.length, deleted };
 }
 
-async function sha256Hex(text) {
-  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(text)));
-  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
-}
 
 // ---------- Gemini ----------
 
