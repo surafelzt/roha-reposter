@@ -6,7 +6,7 @@ export const DEFAULTS = {
   auto_publish_risky: false,
   watermark: true,
   watermark_size: 0.62,
-  watermark_opacity: 0.45,
+  watermark_opacity: 0.30,
   // The real source list lives only in the database (panel: Sources), so this code can be public.
   sources: [],
   contact_block: '👇 ለማዘዝ ይደውሉልን 👇\n\n📱 Phone: 0989897171\n📩 Telegram: @Rohatool\n📍 Mexico, Senga tera Traders Union Building',

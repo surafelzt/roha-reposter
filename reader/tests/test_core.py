@@ -108,6 +108,17 @@ def test_watermark_and_jpeg():
     assert core.add_watermark(jpg, {"watermark": False}) == jpg
 
 
+def test_watermark_auto_color():
+    # light photo -> mark goes darker; dark photo -> mark goes lighter
+    def center_change(color):
+        jpg = core.to_jpeg(_img(color))
+        before = Image.open(io.BytesIO(jpg)).convert("L")
+        after = Image.open(io.BytesIO(core.add_watermark(jpg, {}))).convert("L")
+        return min(after.getdata()) - min(before.getdata()), max(after.getdata()) - max(before.getdata())
+    lo, _ = center_change((240, 240, 240))
+    _, hi = center_change((20, 20, 20))
+    assert lo < -30 and hi > 30
+
 def test_parse_json():
     assert parse_json('```json\n{"a": 1}\n```') == {"a": 1}
     assert parse_json("nope") is None

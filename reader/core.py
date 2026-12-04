@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 
 import imagehash
 import requests
-from PIL import Image, ImageFilter
+from PIL import Image, ImageStat
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 log = logging.getLogger("roha")
@@ -152,28 +152,26 @@ _WM = {}
 
 
 def add_watermark(data, settings, path=None):
-    """ROHA logo + phone number across the middle, white with a dark outline so it shows on light
-    and dark photos (the robots get clean copies, so it can be strong). Returns JPEG bytes."""
+    """ROHA logo + phone number across the middle. Auto color: white on dark photos, dark on
+    light photos (the robots get clean copies). Returns JPEG bytes."""
     if not settings.get("watermark", True):
         return data
     path = path or os.path.join(HERE, "watermark.png")
     try:
         if path not in _WM:
-            a = Image.open(path).convert("RGBA").getchannel("A")
-            badge = Image.new("RGBA", a.size, (0, 0, 0, 0))
-            badge.paste((20, 20, 20, 255), (0, 0), a.filter(ImageFilter.MaxFilter(9)))  # outline
-            badge.paste((255, 255, 255, 255), (0, 0), a)
-            _WM[path] = badge
-        badge = _WM[path]
+            _WM[path] = Image.open(path).convert("RGBA").getchannel("A")
+        mask = _WM[path]
         img = Image.open(io.BytesIO(data)).convert("RGB")
         W, H = img.size
         size = float(settings.get("watermark_size", 0.62))
         w = int(min(W * size, min(W, H) * size * 1.3))
-        h = round(badge.height * w / badge.width)
-        b = badge.resize((w, h), Image.LANCZOS)
-        opacity = float(settings.get("watermark_opacity", 0.45))
-        b.putalpha(b.getchannel("A").point(lambda v: int(v * opacity)))
-        img.paste(b, ((W - w) // 2, (H - h) // 2), b)
+        h = round(mask.height * w / mask.width)
+        box = ((W - w) // 2, (H - h) // 2)
+        under = img.crop((box[0], box[1], box[0] + w, box[1] + h)).convert("L")
+        light = ImageStat.Stat(under).mean[0] > 140
+        opacity = float(settings.get("watermark_opacity", 0.30))
+        m = mask.resize((w, h), Image.LANCZOS).point(lambda v: int(v * opacity))
+        img.paste((25, 25, 25) if light else (255, 255, 255), box, m)
         out = io.BytesIO()
         img.save(out, "JPEG", quality=88)
         return out.getvalue()
