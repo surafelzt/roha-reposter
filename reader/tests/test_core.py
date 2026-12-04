@@ -145,3 +145,27 @@ def test_convert_merges_with_worker_values():
     p = convert_old_state(old, {"chan": 50, "other": 3}, [["bb", 2.0], ["aa", 1.0]])
     assert p["last_ids"] == {"chan": 50, "other": 3}
     assert sorted(h for h, _ in p["hashes"]) == ["aa", "bb"]
+
+
+def test_gemini_busy_then_missing_fallbacks_waits_instead_of_failing(monkeypatch):
+    # 3 Dec: main model 503, fallbacks 404 -> post was lost. Now: drop 404 models, wait, retry main.
+    import asyncio
+    calls = []
+
+    class Models:
+        async def generate_content(self, model, contents, config):
+            calls.append(model)
+            if model != "main":
+                raise Exception("404 NOT_FOUND")
+            if calls.count("main") == 1:
+                raise Exception("503 UNAVAILABLE")
+            return type("R", (), {"text": "ok"})()
+
+    g = core.Gemini.__new__(core.Gemini)
+    g._gtypes = type("T", (), {"GenerateContentConfig": staticmethod(lambda **k: type("C", (), {})())})
+    g.client = type("Cl", (), {"aio": type("A", (), {"models": Models()})()})()
+    g.models, g.gap, g._last = ["main", "b", "c"], 0, 0.0
+    real_sleep = asyncio.sleep
+    monkeypatch.setattr(core.asyncio, "sleep", lambda s: real_sleep(0))
+    assert asyncio.run(g.ask(["x"])) == "ok"
+    assert "b" not in g.models

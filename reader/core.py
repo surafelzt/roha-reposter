@@ -369,7 +369,13 @@ class Gemini:
                 if use_search and busy:
                     use_search = False  # Google Search is not in the free tier: retry without it
                     continue
-                if ("404" in msg or "not found" in msg.lower() or busy) and model_i + 1 < len(self.models):
+                if ("404" in msg or "not found" in msg.lower()) and len(self.models) > 1:
+                    # this model name doesn't exist: drop it for the rest of the run
+                    log.info("AI model %s not found, dropping it", self.models.pop(model_i))
+                    model_i = 0
+                    tries -= 1
+                    continue
+                if busy and model_i + 1 < len(self.models):
                     model_i += 1
                     continue
                 if "401" in msg or "API key not valid" in msg or "PERMISSION_DENIED" in msg:
