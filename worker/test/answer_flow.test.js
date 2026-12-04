@@ -116,7 +116,7 @@ test('not found: NOT_FOUND to customer + DM to owner', async () => {
 test('greeting and location templates (no Gemini needed)', async () => {
   const { env, deps, sent } = setup();
   await handleAnswerUpdate(bmsg('ሰላም'), env, {}, deps);
-  assert.match(replies(sent)[0].body.text, /እንኳን በደህና/);
+  assert.match(replies(sent)[0].body.text, /በደህና መጡ/);
   await handleAnswerUpdate(bmsg('where are you'), env, {}, deps);
   assert.match(replies(sent)[1].body.text, /Addis/);
 });

@@ -1,10 +1,9 @@
 // Reply templates (English / Amharic) and AI prompts for the answer bot.
 // The owner will check the Amharic text.
 
-export const GREETING = {
-  en: "Hello! Welcome to ROHA Tools 🔧\nSend us the name or a photo of the item you need, and we'll tell you the price.",
-  am: "ሰላም! ወደ ROHA Tools እንኳን በደህና መጡ 🔧\nየሚፈልጉትን ዕቃ ስም ወይም ፎቶ ይላኩልን፣ ዋጋውን እንነግርዎታለን።",
-};
+// Greeting is always Amharic, also when the customer says "hi" (Surafel, 4 Dec 2026).
+const GREETING_AM = "ሰላም! 👋 እንኳን ወደ ROHA Tools በደህና መጡ 🔧\n\n📢 ቻናላችንን ይቀላቀሉ፦ t.me/rohatools\n🔍 የሚፈልጉትን ዕቃ እዚያ ያገኛሉ\n📸 ወይም የዕቃውን ስም ወይም ፎቶ እዚሁ ይላኩልን፣ ዋጋውን እንነግርዎታለን 💬";
+export const GREETING = { en: GREETING_AM, am: GREETING_AM };
 
 export const FOUND_HEAD = {
   text: { en: "Here's what we have:", am: 'ያሉን ዕቃዎች፦' },
