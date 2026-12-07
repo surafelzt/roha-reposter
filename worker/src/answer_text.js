@@ -26,6 +26,12 @@ export const NOT_FOUND = {
   am: 'ይቅርታ፣ ይህን ዕቃ አሁን በዝርዝራችን ውስጥ አላገኘነውም። አጣርተን በቅርቡ እንመልስልዎታለን።',
 };
 
+// Product is on the channel but has no price in the sheet. {links}: one "• name\nurl" line per post.
+export const POSTS_FOUND = {
+  en: "We have this 👇\n{links}\n\nWe'll send you the price soon, or call {phone_display} 📞",
+  am: 'ይህን ዕቃ አለን 👇\n{links}\n\nዋጋውን በቅርቡ እንነግርዎታለን፣ ወይም በ{phone_display} ይደውሉ 📞',
+};
+
 export const PHOTO_UNCLEAR = {
   en: "We couldn't recognise the item in the photo. Please send its name.",
   am: 'ፎቶው ላይ ያለውን ዕቃ መለየት አልቻልንም። እባክዎ የዕቃውን ስም ይላኩልን።',
@@ -37,11 +43,15 @@ export const LOCATION = {
 };
 
 export const UNDERSTAND_PROMPT = `You read one customer message sent to ROHA Tools, a hardware and power-tools shop in Addis Ababa. The message may be Amharic, English or mixed.
-Return ONLY JSON: {"intent":"price"|"search"|"greeting"|"location"|"other","lang":"am"|"en","keywords":["..."],"keywords_am":["..."]}
+Return ONLY JSON: {"intent":"price"|"search"|"shop"|"greeting"|"location"|"other","lang":"am"|"en","keywords":["..."],"keywords_am":["..."]}
+- intent "shop": questions about the shop itself (delivery, payment, opening hours, warranty, wholesale...). "other": "ok", "thanks", "I'll come tomorrow" and similar.
 - lang: "am" if the customer writes Amharic, in Amharic letters OR in English letters (e.g. "selam", "sint new", "drill alachu?", "yet nachu"). "en" only for real English sentences. Only product or brand names -> "am".
 - keywords: 1-5 short English product words a shop list would use (brand, product type, size/model), e.g. ["bosch","drill","13mm"]. Translate Amharic product words to English.
+- If the message points to an earlier product ("that one", "the bigger one", "ስንት ነው?"), take the product words from the earlier messages.
 - keywords_am: the Amharic product words as written, if any.
-- Never add prices. Never guess a brand that is not in the message.
+- Never add prices. Never guess a brand that is not in the messages.
+Earlier messages (oldest first):
+<<<HISTORY>>>
 Message: <<<TEXT>>>`;
 
 export const PHOTO_PROMPT = `This photo was sent by a customer of ROHA Tools, a hardware and power-tools shop. Identify the product.

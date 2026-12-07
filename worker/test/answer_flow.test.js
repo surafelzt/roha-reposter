@@ -4,11 +4,19 @@ import assert from 'node:assert/strict';
 import { handleAnswerUpdate, syncPrices } from '../src/answer.js';
 
 // Tiny fake D1 that understands only the SQL used by answer.js.
-function fakeDB(priceRows = []) {
+function fakeDB(priceRows = [], posts = []) {
   const prices = new Map(priceRows.map((r) => [r.code, { updated_at: 0, ...r }]));
   const chats = new Map();
   const missed = new Map();
+  const convo = [];
   const run = (sql, a) => {
+    if (sql.startsWith('INSERT INTO convo')) { convo.push({ chat_id: a[0], at: a[1], role: a[2], text: a[3] }); return null; }
+    if (sql.startsWith('DELETE FROM convo')) return null;
+    if (sql.startsWith('SELECT role, text FROM convo')) return { results: convo.filter((c) => c.chat_id === a[0]).slice(-6).reverse() };
+    if (sql.startsWith('SELECT name, caption_html')) {
+      const likes = a.map((x) => x.replace(/^%|%$/g, '').toLowerCase());
+      return { results: posts.filter((p) => likes.some((k) => (p.name + ' ' + p.caption_html).toLowerCase().includes(k))) };
+    }
     if (sql.startsWith('INSERT INTO missed')) { const [chat_id, at, name, username, text] = a; missed.set(chat_id, { chat_id, at, name, username, text }); return null; }
     if (sql.startsWith('DELETE FROM missed')) { missed.delete(a[0]); return null; }
     if (sql.startsWith('SELECT chat_id, at')) return { results: [...missed.values()].sort((x, y) => x.at - y.at) };
@@ -38,32 +46,36 @@ function fakeDB(priceRows = []) {
     throw new Error('unexpected sql ' + sql);
   };
   const stmt = (sql) => ({ bind: (...a) => ({ sql, a, first: async () => run(sql, a), all: async () => run(sql, a), run: async () => run(sql, a) }) });
-  return { prices, chats, missed, prepare: stmt, batch: async (list) => { for (const s of list) await s.run(); } };
+  return { prices, chats, missed, convo, prepare: stmt, batch: async (list) => { for (const s of list) await s.run(); } };
 }
 
-const BASE = { ANSWER_BOT_TOKEN: 'tok', OWNER_ID: '111', GEMINI_API_KEY: 'g' };
-function setup({ settings = {}, rows = [], gemini } = {}) {
+const BASE = { ANSWER_BOT_TOKEN: 'tok', OWNER_ID: '111', GEMINI_API_KEY: 'g', CHANNEL_ID: '@rohatools' };
+function setup({ settings = {}, rows = [], posts = [], gemini } = {}) {
   const sent = [], store = {
     answer_enabled: true, answer_handoff_minutes: 120, phone_display: '0989897171',
     address_en: 'Addis', address_am: 'አዲስ',
     answer_connection: { id: 'bc1', user_id: 111, can_reply: true, enabled: true }, ...settings,
   };
-  const env = { ...BASE, DB: fakeDB(rows) };
+  const env = { ...BASE, DB: fakeDB(rows, posts) };
+  const prompts = [];
   const deps = {
     tg: async (token, method, body) => { sent.push({ method, body }); return method === 'getFile' ? { file_path: 'p.jpg' } : {}; },
     getSettings: async () => ({ ...store }),
     setSetting: async (e, k, v) => { store[k] = v; },
     logEvent: async () => {},
-    fetch: async (url) => {
+    fetch: async (url, opts) => {
       if (String(url).includes('generativelanguage')) {
-        if (!gemini) return { ok: false, status: 500, json: async () => ({}) };
-        return { ok: true, status: 200, json: async () => ({ candidates: [{ content: { parts: [{ text: JSON.stringify(gemini) }] } }] }) };
+        const prompt = JSON.parse(opts.body).contents[0].parts[0].text;
+        prompts.push(prompt);
+        const g = typeof gemini === 'function' ? gemini(prompt) : gemini;
+        if (!g) return { ok: false, status: 500, json: async () => ({}) };
+        return { ok: true, status: 200, json: async () => ({ candidates: [{ content: { parts: [{ text: JSON.stringify(g) }] } }] }) };
       }
       return { ok: true, status: 200, arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer, text: async () => '' };
     },
     now: () => 1_000_000,
   };
-  return { env, deps, sent, store };
+  return { env, deps, sent, store, prompts };
 }
 const bmsg = (text, extra = {}) => ({ business_message: { business_connection_id: 'bc1', chat: { id: 5, type: 'private' }, from: { id: 222, first_name: 'Cust' }, text, ...extra } });
 const replies = (sent) => sent.filter((s) => s.method === 'sendMessage');
@@ -279,4 +291,60 @@ test('/missed lists waiting customers; owner reply removes them', async () => {
   await handleAnswerUpdate(own('/missed'), env, {}, deps);
   t = replies(sent).at(-1).body.text;
   assert.match(t, /No customers waiting/);
+});
+
+// Gemini mock that answers the "understand" and the "write" prompt differently.
+const twoStep = (understand, write) => (prompt) => (prompt.startsWith('You are the friendly') ? write : understand);
+const POSTS = [{ name: 'Electric Ring Saw 300mm', caption_html: '🔧 <b>Electric Ring Saw 300mm</b>\nኃይለኛ የኮንክሪት መቁረጫ\n👇 ለማዘዝ', channel_msg_id: 2172, posted_at: 5 }];
+
+test('smart reply: Gemini writes it from our data', async () => {
+  const { env, deps, sent, prompts } = setup({ rows: DRILL, gemini: twoStep({ intent: 'price', lang: 'am', keywords: ['bosch', 'drill'] }, { reply: 'Bosch Drill 13mm 8,500 ብር ነው ✅ ለማዘዝ በ0989897171 ይደውሉ 📞', answered: true }) });
+  await handleAnswerUpdate(bmsg('bosch drill sint new'), env, {}, deps);
+  const r = replies(sent);
+  assert.equal(r.length, 1); // answered: no alert to owner
+  assert.match(r[0].body.text, /8,500 ብር ነው/);
+  assert.match(prompts[1], /Bosch Drill 13mm: 8,500 birr/);
+});
+
+test('smart reply with a made-up price is thrown away -> safe template', async () => {
+  const { env, deps, sent } = setup({ rows: DRILL, gemini: twoStep({ intent: 'price', lang: 'am', keywords: ['drill'] }, { reply: 'Bosch Drill 13mm 7,900 ብር', answered: true }) });
+  await handleAnswerUpdate(bmsg('drill sint new'), env, {}, deps);
+  const t = replies(sent)[0].body.text;
+  assert.doesNotMatch(t, /7,900/);
+  assert.match(t, /8,500 ብር/);
+});
+
+test('not answered by smart reply -> owner gets the alert', async () => {
+  const { env, deps, sent } = setup({ gemini: twoStep({ intent: 'shop', lang: 'am', keywords: [] }, { reply: 'በቅርቡ እናረጋግጥልዎታለን 🙏', answered: false }) });
+  await handleAnswerUpdate(bmsg('delivery alachu?'), env, {}, deps);
+  const r = replies(sent);
+  assert.equal(r.length, 2);
+  assert.match(r[1].body.text, /Couldn't answer/);
+});
+
+test('channel post without price: link to the post (Gemini down)', async () => {
+  const { env, deps, sent } = setup({ posts: POSTS });
+  await handleAnswerUpdate(bmsg('ring saw'), env, {}, deps);
+  const r = replies(sent);
+  assert.match(r[0].body.text, /ይህን ዕቃ አለን/);
+  assert.match(r[0].body.text, /https:\/\/t\.me\/rohatools\/2172/);
+  assert.match(r[1].body.text, /Couldn't answer/); // owner still asked for the price
+});
+
+test('memory: earlier messages go to Gemini', async () => {
+  const { env, deps, prompts } = setup({ rows: DRILL, gemini: twoStep({ intent: 'price', lang: 'am', keywords: ['drill'] }, { reply: 'Bosch Drill 13mm 8,500 ብር', answered: true }) });
+  await handleAnswerUpdate(bmsg('bosch drill alachu'), env, {}, deps);
+  await handleAnswerUpdate(bmsg('sint new?'), env, {}, deps);
+  assert.match(prompts.at(-2), /Customer: bosch drill alachu/);
+  assert.match(prompts.at(-2), /Shop: Bosch Drill 13mm 8,500/);
+  assert.equal(env.DB.convo.length, 4);
+});
+
+test('/info shows and saves shop info (owner only)', async () => {
+  const { env, deps, sent, store } = setup();
+  const own = (text) => ({ message: { chat: { id: 111, type: 'private' }, from: { id: 111 }, text } });
+  await handleAnswerUpdate(own('/info'), env, {}, deps);
+  assert.match(replies(sent)[0].body.text, /What the bot knows/);
+  await handleAnswerUpdate(own('/info Open Mon-Sat 8:00-18:00. Delivery in Addis.'), env, {}, deps);
+  assert.equal(store.shop_info, 'Open Mon-Sat 8:00-18:00. Delivery in Addis.');
 });

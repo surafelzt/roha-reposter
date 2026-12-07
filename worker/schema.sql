@@ -21,3 +21,7 @@ CREATE TABLE IF NOT EXISTS prices (code TEXT PRIMARY KEY, name TEXT NOT NULL, na
 CREATE TABLE IF NOT EXISTS chats (chat_id TEXT PRIMARY KEY, last_owner_at INTEGER, last_bot_at INTEGER, lang TEXT);
 -- Customers the answer bot could not answer; removed when the owner replies (added 3 Dec 2026).
 CREATE TABLE IF NOT EXISTS missed (chat_id TEXT PRIMARY KEY, at INTEGER, name TEXT, username TEXT, text TEXT);
+
+-- Answer bot memory: last messages of each chat (added 7 Dec 2026).
+CREATE TABLE IF NOT EXISTS convo (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id TEXT NOT NULL, at INTEGER NOT NULL, role TEXT, text TEXT);
+CREATE INDEX IF NOT EXISTS convo_chat ON convo(chat_id, id);

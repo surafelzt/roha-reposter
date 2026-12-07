@@ -4,6 +4,7 @@ import { tg } from './telegram.js';
 import { getSettings, setSetting, logEvent } from './db.js';
 import { escapeHtml, sha256Hex } from './util.js';
 import * as T from './answer_text.js';
+import * as S from './smart.js';
 
 const GEMINI_MODELS = ['gemini-flash-lite-latest', 'gemini-flash-latest'];
 const GEMINI_TIMEOUT_MS = 20000;
@@ -295,12 +296,23 @@ async function geminiJson(env, d, parts) {
   return null;
 }
 
-async function understandText(env, d, text) {
-  const prompt = T.UNDERSTAND_PROMPT.replace('<<<TEXT>>>', () => String(text).slice(0, 500));
+async function understandText(env, d, text, history = []) {
+  const vals = { TEXT: String(text).slice(0, 500), HISTORY: S.historyText(history) };
+  const prompt = T.UNDERSTAND_PROMPT.replace(/<<<(TEXT|HISTORY)>>>/g, (_, k) => vals[k]);
   const r = await geminiJson(env, d, [{ text: prompt }]);
   if (!r) return null;
   const lang = r.lang === 'en' || r.lang === 'am' ? r.lang : '';
   return { intent: String(r.intent || 'other'), lang, keywords: cleanKeywords([...(r.keywords || []), ...(r.keywords_am || [])]) };
+}
+
+// Gemini writes the reply from our data only; checkReply rejects any made-up number.
+async function writeReply(env, d, { lang, text, rows, posts, settings, history }) {
+  const facts = S.buildFacts({ rows, posts, shopInfo: settings.shop_info, channelId: env.CHANNEL_ID });
+  const phone = settings.phone_display || '0989897171';
+  const prompt = S.buildWritePrompt({ lang, text, facts, history, phone });
+  const r = await geminiJson(env, d, [{ text: prompt }]);
+  const allowed = [facts.prices, facts.posts, facts.shop, phone, text, S.historyText(history), settings.address_en, settings.address_am].join('\n');
+  return S.checkReply(r, allowed);
 }
 
 function toBase64(buf) {
@@ -330,7 +342,7 @@ async function understandPhoto(env, d, token, photos) {
 // ---------- database helpers ----------
 
 // Small candidate query, then JS scoring.
-async function searchPrices(env, keywords) {
+async function searchPrices(env, keywords, limit = 5) {
   const kws = cleanKeywords(keywords);
   if (!kws.length) return [];
   const esc = (k) => k.replace(/[\\%_]/g, (c) => '\\' + c);
@@ -339,7 +351,43 @@ async function searchPrices(env, keywords) {
   for (const k of kws) for (const c of cols) { conds.push(`${c} LIKE ? ESCAPE '\\'`); params.push(`%${esc(k)}%`); }
   const sql = `SELECT code, name, name_am, category, price, stock FROM prices WHERE price > 0 AND (${conds.join(' OR ')}) LIMIT 300`;
   const { results } = await env.DB.prepare(sql).bind(...params).all();
-  return scoreRows(results || [], kws, 3);
+  return scoreRows(results || [], kws, limit);
+}
+
+// Posts already on our channel that match the keywords (they have a link, maybe no price).
+async function searchPosts(env, keywords) {
+  const kws = cleanKeywords(keywords);
+  if (!kws.length) return [];
+  try {
+    const esc = (k) => k.replace(/[\\%_]/g, (c) => '\\' + c);
+    const conds = [], params = [];
+    for (const k of kws) for (const c of ['name', 'caption_html']) { conds.push(`${c} LIKE ? ESCAPE '\\'`); params.push(`%${esc(k)}%`); }
+    const sql = `SELECT name, caption_html, channel_msg_id, posted_at FROM queue WHERE status = 'posted' AND channel_msg_id IS NOT NULL AND (${conds.join(' OR ')}) ORDER BY id DESC LIMIT 200`;
+    const { results } = await env.DB.prepare(sql).bind(...params).all();
+    return S.scorePosts(results || [], kws, 3);
+  } catch { return []; }
+}
+
+// Short memory of each chat (last few messages, 3 days), so "that one" makes sense.
+async function getHistory(env, chatId, now) {
+  try {
+    const { results } = await env.DB.prepare('SELECT role, text FROM convo WHERE chat_id = ? AND at > ? ORDER BY id DESC LIMIT 6').bind(String(chatId), now - 3 * 86400).all();
+    return (results || []).reverse();
+  } catch { return []; }
+}
+
+async function saveTurn(env, chatId, role, text, now) {
+  if (!text) return;
+  try {
+    await env.DB.prepare('INSERT INTO convo (chat_id, at, role, text) VALUES (?, ?, ?, ?)').bind(String(chatId), now, role, String(text).slice(0, 500)).run();
+    if (Math.random() < 0.05) await env.DB.prepare('DELETE FROM convo WHERE at < ?').bind(now - 7 * 86400).run();
+  } catch { /* memory is optional */ }
+}
+
+export function postsReply(lang, posts, settings = {}, channelId = '') {
+  const l = lang === 'en' ? 'en' : 'am';
+  const links = posts.map((p) => `• ${escapeHtml(p.name)}\n${S.postLink(channelId, p.channel_msg_id)}`).join('\n');
+  return T.fill(T.POSTS_FOUND[l], { links, phone_display: escapeHtml(settings.phone_display || '0989897171') });
 }
 
 async function getChat(env, chatId) {
@@ -412,6 +460,7 @@ async function composeReply(msg, env, d, settings, token) {
   if (!text && !hasPhoto) return null; // stickers, voice etc: stay quiet
   const chatId = msg.chat.id;
   const known = await getChat(env, chatId);
+  const history = await getHistory(env, chatId, d.now());
   // Amharic unless the customer clearly writes English. Unsure -> this chat's last language, else Amharic.
   const sure = detectLang(text);
   let lang = sure || (known?.lang === 'en' ? 'en' : 'am');
@@ -422,7 +471,7 @@ async function composeReply(msg, env, d, settings, token) {
     if (isLocationQuestion(text)) return { text: locationReply(lang, settings) };
   }
 
-  let keywords = [], kind = 'text';
+  let keywords = [], kind = 'text', intent = '';
   if (hasPhoto) {
     kind = 'photo';
     const p = await understandPhoto(env, d, token, msg.photo);
@@ -430,21 +479,30 @@ async function composeReply(msg, env, d, settings, token) {
     keywords = p.keywords;
     if (text) keywords = cleanKeywords([...keywords, ...fallbackKeywords(text)]);
   } else {
-    const u = await understandText(env, d, text);
+    const u = await understandText(env, d, text, history);
     if (!sure && u && u.lang) {
       lang = u.lang;
       if (known?.lang !== lang) await touchChat(env, chatId, 'lang', lang);
     }
-    if (u && u.intent === 'greeting') return { text: T.GREETING[lang] };
-    if (u && u.intent === 'location') return { text: locationReply(lang, settings) };
-    // "ok thanks", "I'll come tomorrow"...: not a product question, stay quiet (owner sees the chat).
-    if (u && u.intent === 'other' && !u.keywords.length) return null;
-    keywords = u && u.keywords.length ? u.keywords : fallbackKeywords(text);
+    intent = u?.intent || '';
+    if (intent === 'greeting') return { text: T.GREETING[lang] };
+    if (intent === 'location') return { text: locationReply(lang, settings) };
+    // "ok thanks", "I'll come tomorrow"...: not a question, stay quiet (owner sees the chat).
+    if (u && intent === 'other' && !u.keywords.length) return null;
+    keywords = u && u.keywords.length ? u.keywords : (intent === 'shop' ? [] : fallbackKeywords(text));
     if (u && u.keywords.length) keywords = cleanKeywords([...keywords, ...fallbackKeywords(text).filter((w) => /[ሀ-፿]/.test(w))]);
   }
   const rows = await searchPrices(env, keywords);
-  const reply = buildReply({ lang, kind, rows, settings });
-  return rows.length ? { text: reply } : { text: reply, notify: text || 'photo' };
+  const posts = await searchPosts(env, keywords);
+
+  // 1) Smart reply written by Gemini from our data (checked for made-up numbers).
+  const smart = await writeReply(env, d, { lang, text, rows, posts, settings, history });
+  if (smart) return { text: escapeHtml(smart.reply), notify: smart.answered ? null : (text || 'photo') };
+
+  // 2) Gemini down or reply rejected: safe templates.
+  if (rows.length) return { text: buildReply({ lang, kind, rows: rows.slice(0, 3), settings }) };
+  if (posts.length) return { text: postsReply(lang, posts, settings, env.CHANNEL_ID), notify: text || 'photo' };
+  return { text: T.NOT_FOUND[lang], notify: text || 'photo' };
 }
 
 export async function handleAnswerUpdate(update, env, ctx, deps = {}) {
@@ -479,6 +537,7 @@ export async function handleAnswerUpdate(update, env, ctx, deps = {}) {
       if (!conn || !conn.enabled || conn.can_reply === false || msg.business_connection_id !== conn.id) return;
       if (fromOwner) {
         await touchChat(env, msg.chat.id, 'owner', d.now());
+        await saveTurn(env, msg.chat.id, 'owner', msg.text || msg.caption || '', d.now());
         try { await env.DB.prepare('DELETE FROM missed WHERE chat_id = ?').bind(String(msg.chat.id)).run(); } catch { /* ignore */ }
         return;
       }
@@ -489,6 +548,14 @@ export async function handleAnswerUpdate(update, env, ctx, deps = {}) {
         const cmd = (msg.text || '').trim().toLowerCase();
         if (cmd.startsWith('/start')) {
           await d.tg(token, 'sendMessage', { chat_id: msg.chat.id, text: '✅ Notifications are on. I will message you here when I cannot answer a customer.\nSend /missed to see every customer still waiting.' });
+        } else if (cmd.startsWith('/info')) {
+          const newInfo = (msg.text || '').trim().replace(/^\/info(@\w+)?/i, '').trim();
+          if (newInfo) {
+            await d.setSetting(env, 'shop_info', newInfo.slice(0, 1500));
+            await d.tg(token, 'sendMessage', { chat_id: msg.chat.id, text: '✅ Shop info saved. The bot will answer shop questions from it.' });
+          } else {
+            await d.tg(token, 'sendMessage', { chat_id: msg.chat.id, text: `ℹ️ What the bot knows about the shop:\n\n${settings.shop_info || '(empty)'}\n\nTo change it, send /info and then the full new text in the same message (opening hours, delivery, payment, warranty...).` });
+          }
         } else if (cmd.startsWith('/missed')) {
           const { results } = await env.DB.prepare('SELECT chat_id, at, name, username, text FROM missed ORDER BY at LIMIT 30').bind().all();
           await d.tg(token, 'sendMessage', { chat_id: msg.chat.id, parse_mode: 'HTML', text: missedList(results || [], d.now()) });
@@ -511,11 +578,13 @@ export async function handleAnswerUpdate(update, env, ctx, deps = {}) {
     }
 
     const out = await composeReply(msg, env, d, settings, token);
+    await saveTurn(env, msg.chat.id, 'customer', (msg.text || msg.caption || '') || (msg.photo ? '[photo]' : ''), now);
     if (!out) return;
     const body = { chat_id: msg.chat.id, text: out.text, parse_mode: 'HTML' };
     if (bm) body.business_connection_id = msg.business_connection_id;
     await d.tg(token, 'sendMessage', body);
     await touchChat(env, msg.chat.id, 'bot', now);
+    await saveTurn(env, msg.chat.id, 'bot', out.text.replace(/<[^>]*>/g, ''), now);
     if (out.notify) await notifyOwner(env, d, out.notify, msg.from, msg.chat.id, now);
   } catch (e) {
     await safeLog(d, env, 'error', `answer bot: ${String(e?.message || e).slice(0, 200)}`);
