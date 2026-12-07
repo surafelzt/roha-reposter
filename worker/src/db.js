@@ -35,7 +35,7 @@ export const DEFAULTS = {
   address_en: 'Mexico, Senga Tera Traders Union Building, Addis Ababa',
   address_am: 'ሜክሲኮ፣ ሰንጋ ተራ ነጋዴዎች ማህበር ህንፃ፣ አዲስ አበባ',
   // What the answer bot may say about the shop. Owner changes it with /info in the answer bot.
-  shop_info: 'ROHA Tools: hardware, power tools and construction tools shop.\nAddress: Mexico, Senga Tera Traders Union Building, Addis Ababa (ሜክሲኮ፣ ሰንጋ ተራ ነጋዴዎች ማህበር ህንፃ).\nPhone: 0989897171. Telegram: @Rohatool.\nAll our products with photos: t.me/rohatools',
+  shop_info: 'ROHA Tools: hardware, power tools and construction tools shop.\nAddress: Mexico, Senga Tera Traders Union Building, Addis Ababa (ሜክሲኮ፣ ሰንጋ ተራ ነጋዴዎች ማህበር ህንፃ).\nPhone: 0989897171. Telegram: @Rohatool.\nAll our products with photos: t.me/rohatools\nOpen: Monday to Saturday, 8:00 AM to 6:00 PM. Closed on Sunday.\nDelivery: yes, to places close to Mexico, Addis Ababa. For the delivery price, ask us or call.\nReceipts: we give VAT receipts.\nFaulty or wrong item: we replace it or take it back.\nDiscounts: yes, for buyers of large quantities. Ask us or call for the discount.',
 };
 
 export const nowSec = () => Math.floor(Date.now() / 1000);
