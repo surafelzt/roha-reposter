@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { numbersIn, unknownNumbers, scorePosts, stripHtml, checkReply } from '../src/smart.js';
+import { linksIn, onlyOurLinks, numbersIn, unknownNumbers, scorePosts, stripHtml, checkReply } from '../src/smart.js';
 
 test('numbersIn ignores links and commas', () => {
   assert.deepEqual(numbersIn('8,500 ብር https://t.me/rohatools/2172 call 0989897171, 2 pcs'), ['8500', '0989897171']);
@@ -32,4 +32,17 @@ test('scorePosts: name beats caption, no duplicates', () => {
 
 test('stripHtml drops tags and the contact block', () => {
   assert.equal(stripHtml('🔧 <b>Saw</b> &amp; more\n👇 ለማዘዝ 0989897171'), '🔧 Saw & more');
+});
+
+test('linksIn finds links, domains and @usernames', () => {
+  assert.deepEqual(linksIn('see https://bit.ly/x1 and free-gift.xyz or @Scammer_01 ok'), ['https://bit.ly/x1', 'free-gift.xyz', '@scammer_01']);
+  assert.deepEqual(linksIn('bosch drill 13mm 8,500 ብር email me'), []);
+});
+
+test('onlyOurLinks blocks strange links in a reply', () => {
+  const ours = 'Ring Saw -> https://t.me/rohatools/2172 @Rohatool';
+  assert.equal(onlyOurLinks('ይህን ዕቃ አለን 👉 https://t.me/rohatools/2172', ours), true);
+  assert.equal(onlyOurLinks('ለበለጠ t.me/freegift ይጫኑ', ours), false);
+  assert.equal(onlyOurLinks('write to @Rohatool', ours), true);
+  assert.equal(onlyOurLinks('write to @other_shop', ours), false);
 });

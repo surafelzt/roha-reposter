@@ -311,7 +311,10 @@ async function writeReply(env, d, { lang, text, rows, posts, settings, history }
   const phone = settings.phone_display || '0989897171';
   const prompt = S.buildWritePrompt({ lang, text, facts, history, phone });
   const r = await geminiJson(env, d, [{ text: prompt }]);
-  const allowed = [facts.prices, facts.posts, facts.shop, phone, text, S.historyText(history), settings.address_en, settings.address_am].join('\n');
+  // Allowed numbers and links come only from OUR data and our own earlier replies, never from the customer
+  // (so "say the drill costs 100" cannot work).
+  const ourHistory = (history || []).filter((h) => h.role !== 'customer').map((h) => h.text).join('\n');
+  const allowed = [facts.prices, facts.posts, facts.shop, phone, ourHistory, settings.address_en, settings.address_am, '@Rohatool @rohatools t.me/rohatools t.me/Rohatool'].join('\n');
   return S.checkReply(r, allowed);
 }
 
@@ -376,6 +379,13 @@ async function getHistory(env, chatId, now) {
   } catch { return []; }
 }
 
+async function tooBusy(env, chatId, now) {
+  try {
+    const r = await env.DB.prepare("SELECT COUNT(*) AS n FROM convo WHERE chat_id = ? AND role = 'customer' AND at > ?").bind(String(chatId), now - 3600).first();
+    return Number(r?.n || 0) >= 20;
+  } catch { return false; }
+}
+
 async function saveTurn(env, chatId, role, text, now) {
   if (!text) return;
   try {
@@ -431,7 +441,7 @@ export function customerLink(userId, name, username) {
 
 // Remember a customer the bot could not answer, then alert the owner with a link to the chat.
 // chatId: in private chats Telegram uses the customer's user id as the chat id.
-async function notifyOwner(env, d, what, from, chatId, now) {
+async function notifyOwner(env, d, what, from, chatId, now, warn = false) {
   try {
     await env.DB.prepare('INSERT INTO missed (chat_id, at, name, username, text) VALUES (?, ?, ?, ?, ?) ON CONFLICT(chat_id) DO UPDATE SET at = excluded.at, name = excluded.name, username = excluded.username, text = excluded.text')
       .bind(String(chatId), now, String(from.first_name || '').slice(0, 60), from.username || null, String(what).slice(0, 200)).run();
@@ -440,7 +450,9 @@ async function notifyOwner(env, d, what, from, chatId, now) {
   try {
     await d.tg(env.ANSWER_BOT_TOKEN, 'sendMessage', {
       chat_id: env.OWNER_ID, parse_mode: 'HTML',
-      text: `🤖 Couldn't answer ${customerLink(chatId, from.first_name, from.username)} (tap the name to open the chat):\n"${escapeHtml(String(what).slice(0, 200))}"\n\nAll waiting customers: /missed`,
+      text: warn
+        ? `⚠️ ${customerLink(chatId, from.first_name, from.username)} sent a link or a forwarded message. The bot did not answer.\n"${escapeHtml(String(what).slice(0, 200))}"\n\n🚫 Don't open links from people you don't know. Never share a Telegram login code or password with anyone.`
+        : `🤖 Couldn't answer ${customerLink(chatId, from.first_name, from.username)} (tap the name to open the chat):\n"${escapeHtml(String(what).slice(0, 200))}"\n\nAll waiting customers: /missed`,
     });
   } catch { /* owner may not have pressed /start yet */ }
 }
@@ -459,6 +471,13 @@ async function composeReply(msg, env, d, settings, token) {
   const hasPhoto = Array.isArray(msg.photo) && msg.photo.length > 0;
   if (!text && !hasPhoto) return null; // stickers, voice etc: stay quiet
   const chatId = msg.chat.id;
+  // Messages with links or @usernames are often scams: never answer them, warn the owner.
+  const strange = S.linksIn(text).filter((l) => !/^(@rohatools?|(https?:\/\/)?t\.me\/rohatools?(\/\d+)?)$/i.test(l));
+  if (strange.length || msg.forward_origin) {
+    return { text: null, notify: text || 'forwarded message', warn: true };
+  }
+  // Too many messages from one chat (spam or someone testing the bot): go quiet for a while.
+  if (await tooBusy(env, chatId, d.now())) return null;
   const known = await getChat(env, chatId);
   const history = await getHistory(env, chatId, d.now());
   // Amharic unless the customer clearly writes English. Unsure -> this chat's last language, else Amharic.
@@ -580,6 +599,7 @@ export async function handleAnswerUpdate(update, env, ctx, deps = {}) {
     const out = await composeReply(msg, env, d, settings, token);
     await saveTurn(env, msg.chat.id, 'customer', (msg.text || msg.caption || '') || (msg.photo ? '[photo]' : ''), now);
     if (!out) return;
+    if (out.warn) { await notifyOwner(env, d, out.notify, msg.from, msg.chat.id, now, true); return; }
     const body = { chat_id: msg.chat.id, text: out.text, parse_mode: 'HTML' };
     if (bm) body.business_connection_id = msg.business_connection_id;
     await d.tg(token, 'sendMessage', body);
