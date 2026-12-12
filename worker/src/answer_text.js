@@ -22,14 +22,15 @@ export const FOOTER = {
 };
 
 export const NOT_FOUND = {
-  en: "Sorry, we couldn't find this in our list right now. We'll check and get back to you soon.",
-  am: 'ይቅርታ፣ ይህን ዕቃ አሁን በዝርዝራችን ውስጥ አላገኘነውም። አጣርተን በቅርቡ እንመልስልዎታለን።',
+  // Never say "we don't have it" (Surafel, 12 Dec 2026): ask the quantity, promise a price.
+  en: "How many pieces or what quantity do you need? 🔢\nWe'll get back to you with a price shortly 🙏",
+  am: 'ስንት ፍሬ ወይም ምን ያህል መጠን ይፈልጋሉ? 🔢\nዋጋውን በቅርቡ እንልክልዎታለን 🙏',
 };
 
 // Product is on the channel but has no price in the sheet. {links}: one "• name\nurl" line per post.
 export const POSTS_FOUND = {
-  en: "We have this 👇\n{links}\n\nWe'll send you the price soon, or call {phone_display} 📞",
-  am: 'ይህን ዕቃ አለን 👇\n{links}\n\nዋጋውን በቅርቡ እንነግርዎታለን፣ ወይም በ{phone_display} ይደውሉ 📞',
+  en: "We have this 👇\n{links}\n\nHow many pieces do you need? 🔢 We'll get back to you with a price shortly, or call {phone_display} 📞",
+  am: 'ይህን ዕቃ አለን 👇\n{links}\n\nስንት ፍሬ ይፈልጋሉ? 🔢 ዋጋውን በቅርቡ እንልክልዎታለን፣ ወይም በ{phone_display} ይደውሉ 📞',
 };
 
 export const PHOTO_UNCLEAR = {

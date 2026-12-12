@@ -63,8 +63,8 @@ test('buildReply found / not found / photo / am', () => {
   assert.match(t, /call 0989897171/);
   assert.match(buildReply({ lang: 'en', kind: 'photo', rows: [rows[0]], settings: s }), /Is it one of these\?/);
   assert.match(buildReply({ lang: 'am', kind: 'text', rows: [rows[0]], settings: s }), /8,500 ብር/);
-  assert.match(buildReply({ lang: 'en', rows: [], settings: s }), /couldn't find/);
-  assert.match(buildReply({ lang: 'am', rows: [], settings: s }), /ይቅርታ/);
+  assert.match(buildReply({ lang: 'en', rows: [], settings: s }), /How many pieces/);
+  assert.match(buildReply({ lang: 'am', rows: [], settings: s }), /ስንት ፍሬ/);
 });
 
 test('buildReply escapes HTML in names', () => {

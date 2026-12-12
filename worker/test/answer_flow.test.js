@@ -117,7 +117,7 @@ test('not found: NOT_FOUND to customer + DM to owner', async () => {
   await handleAnswerUpdate(bmsg('crane'), env, {}, deps);
   const r = replies(sent);
   assert.equal(r.length, 2);
-  assert.match(r[0].body.text, /ይቅርታ/); // product word only -> Amharic
+  assert.match(r[0].body.text, /ስንት ፍሬ/); // product word only -> Amharic
   assert.equal(r[1].body.chat_id, '111');
   assert.match(r[1].body.text, /Couldn't answer <a href="tg:\/\/user\?id=5">Cust<\/a>/);
   assert.match(r[1].body.text, /"crane"/);
