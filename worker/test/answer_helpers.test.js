@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { detectLang, isGreeting, isLocationQuestion, scoreRows, formatPrice, buildReply, parsePricesPayload } from '../src/answer.js';
+import { detectLang, isGreeting, isLocationQuestion, scoreRows, parsePricesPayload } from '../src/answer.js';
+import { formatPrice } from '../src/util.js';
 
 test('detectLang', () => {
   assert.equal(detectLang('ሰላም'), 'am');
@@ -55,23 +56,6 @@ test('scoreRows is case-insensitive and finds Amharic', () => {
   assert.equal(scoreRows(rows, ['ድሪል'])[0].code, 'A1');
 });
 
-test('buildReply found / not found / photo / am', () => {
-  const s = { phone_display: '0989897171' };
-  const t = buildReply({ lang: 'en', kind: 'text', rows: [rows[0]], settings: s });
-  assert.match(t, /Here's what we have:/);
-  assert.match(t, /<b>Bosch Drill GSB 13<\/b> — 8,500 ETB/);
-  assert.match(t, /call 0989897171/);
-  assert.match(buildReply({ lang: 'en', kind: 'photo', rows: [rows[0]], settings: s }), /Is it one of these\?/);
-  assert.match(buildReply({ lang: 'am', kind: 'text', rows: [rows[0]], settings: s }), /8,500 ብር/);
-  assert.match(buildReply({ lang: 'en', rows: [], settings: s }), /How many pieces/);
-  assert.match(buildReply({ lang: 'am', rows: [], settings: s }), /ስንት ፍሬ/);
-});
-
-test('buildReply escapes HTML in names', () => {
-  const t = buildReply({ lang: 'en', rows: [{ name: 'A <b> & C', price: 10 }], settings: {} });
-  assert.match(t, /A &lt;b&gt; &amp; C/);
-});
-
 test('parsePricesPayload JSON', () => {
   const out = parsePricesPayload(JSON.stringify([{ code: 'x', name: 'Drill', price: 100.4, stock: '5' }, { name: 'no code' }]));
   assert.equal(out.length, 1);
@@ -96,9 +80,3 @@ test('parsePricesPayload CSV semicolon and "sell price"; broken input gives []',
   assert.deepEqual(parsePricesPayload('[broken'), []);
 });
 
-test('buildReply: product names stay English in Amharic replies', () => {
-  const t = buildReply({ lang: 'am', rows: [{ name: 'Bosch Drill', name_am: 'ቦሽ ድሪል', price: 100 }], settings: {} });
-  assert.match(t, /Bosch Drill/);
-  assert.doesNotMatch(t, /ቦሽ ድሪል/);
-  assert.match(t, /ያሉን ዕቃዎች/);
-});

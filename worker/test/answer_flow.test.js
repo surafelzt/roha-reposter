@@ -18,16 +18,24 @@ function fakeDB(priceRows = [], posts = []) {
       return { results: posts.filter((p) => likes.some((k) => (p.name + ' ' + p.caption_html).toLowerCase().includes(k))) };
     }
     if (sql.startsWith('INSERT INTO missed')) { const [chat_id, at, name, username, text] = a; missed.set(chat_id, { chat_id, at, name, username, text }); return null; }
+    if (sql.startsWith('DELETE FROM missed WHERE at')) { for (const [k, m] of missed) if (m.at < a[0]) missed.delete(k); return null; }
     if (sql.startsWith('DELETE FROM missed')) { missed.delete(a[0]); return null; }
-    if (sql.startsWith('SELECT chat_id FROM missed')) return missed.get(a[0]) || null;
-    if (sql.startsWith('SELECT chat_id, at')) return { results: [...missed.values()].sort((x, y) => x.at - y.at) };
+    if (sql.startsWith('SELECT chat_id FROM missed')) { const m = missed.get(a[0]); return m && m.at > a[1] ? m : null; }
+    if (sql.startsWith('SELECT chat_id, at')) return { results: [...missed.values()].filter((m) => m.at > a[0]).sort((x, y) => x.at - y.at) };
     if (sql.startsWith('SELECT chat_id')) return chats.get(a[0]) || null;
+    if (sql.startsWith('INSERT INTO chats') && sql.includes('busy_at')) {
+      const c = chats.get(a[0]);
+      if (c && c.busy_at != null && c.busy_at >= a[2]) return { meta: { changes: 0 } };
+      chats.set(a[0], { chat_id: a[0], ...(c || {}), busy_at: a[1] });
+      return { meta: { changes: 1 } };
+    }
     if (sql.startsWith('INSERT INTO chats') && sql.includes('WHERE chats.last_bot_at')) {
       const c = chats.get(a[0]);
       if (c && c.last_bot_at != null && c.last_bot_at >= a[2]) return { meta: { changes: 0 } };
       chats.set(a[0], { chat_id: a[0], ...(c || {}), last_bot_at: a[1] });
       return { meta: { changes: 1 } };
     }
+    if (sql.startsWith('UPDATE chats SET busy_at = NULL')) { const c = chats.get(a[0]); if (c) c.busy_at = null; return null; }
     if (sql.startsWith('INSERT INTO chats')) {
       const f = sql.match(/\(chat_id, (\w+)\)/)[1];
       chats.set(a[0], { chat_id: a[0], ...(chats.get(a[0]) || {}), [f]: a[1] });
@@ -374,4 +382,52 @@ test('shop question answered from shop info', async () => {
   const { env, deps, sent } = setup({ gemini: twoStep({ intent: 'shop', lang: 'am', keywords: [] }, { reply: 'ሰኞ እስከ ቅዳሜ ክፍት ነን ⏰', answered: true }) });
   await handleAnswerUpdate(bmsg('ehud kift nachu?'), env, {}, deps);
   assert.match(toCustomer(sent)[0].body.text, /ቅዳሜ/);
+});
+
+// ---- audit fixes 1-3 (14 Dec 2026) ----
+test('two messages at the same moment: only one is handled, one alert', async () => {
+  const { env, deps, sent } = setup({ rows: DRILL, gemini: twoStep({ intent: 'unclear', keywords: [] }, { reply: 'x', answered: true }) });
+  // both arrive before either finishes (like "1 sample" + "Keza bhala..." 1 second apart)
+  await Promise.all([
+    handleAnswerUpdate(bmsg('1 sample'), env, {}, deps),
+    handleAnswerUpdate(bmsg('Keza bhala bezat nw yemfalgaw'), env, {}, deps),
+  ]);
+  assert.equal(toCustomer(sent).length, 0);
+  assert.equal(alerts(sent).length, 1);
+  assert.equal(env.DB.convo.filter((c) => c.role === 'customer').length, 2); // both kept in memory
+  assert.equal(env.DB.chats.get('5').busy_at, null); // lock released
+});
+
+test('waiting for the owner ends after 24 hours (owner may have called instead)', async () => {
+  const { env, deps, sent } = setup({ rows: DRILL, gemini: twoStep({ intent: 'unclear', keywords: [] }, { reply: 'x', answered: true }) });
+  await handleAnswerUpdate(bmsg('1 sample'), env, {}, deps);
+  assert.equal(alerts(sent).length, 1);
+  deps.now = () => 1_000_000 + 25 * 3600;
+  await handleAnswerUpdate(bmsg('where are you'), env, {}, deps);
+  assert.match(toCustomer(sent)[0].body.text, /Addis/);
+});
+
+test('/missed hides and deletes customers older than 7 days', async () => {
+  const { env, deps, sent } = setup({ gemini: twoStep({ intent: 'unclear', keywords: [] }, { reply: 'x', answered: true }) });
+  await handleAnswerUpdate(bmsg('1 sample'), env, {}, deps);
+  deps.now = () => 1_000_000 + 8 * 86400;
+  await handleAnswerUpdate({ message: { chat: { id: 111, type: 'private' }, from: { id: 111 }, text: '/missed' } }, env, {}, deps);
+  assert.match(replies(sent).at(-1).body.text, /No customers waiting/);
+  assert.equal(env.DB.missed.size, 0);
+});
+
+test('slow Gemini: stops in time and alerts the owner instead of hanging', async () => {
+  const { env, deps, sent } = setup({ rows: DRILL });
+  let calls = 0;
+  const realNow = Date.now;
+  deps.fetch = async (url) => {
+    if (String(url).includes('generativelanguage')) { calls++; Date.now = () => realNow() + 30000; throw new Error('timeout'); }
+    return { ok: true, status: 200, text: async () => '' };
+  };
+  try {
+    await handleAnswerUpdate(bmsg('bosch drill sint new'), env, {}, deps);
+  } finally { Date.now = realNow; }
+  assert.equal(calls, 1); // no second model, no write call: out of time
+  assert.equal(toCustomer(sent).length, 0);
+  assert.equal(alerts(sent).length, 1);
 });

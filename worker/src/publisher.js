@@ -1,4 +1,4 @@
-// Cron jobs: publisher (1 post per tick), webhook check, health alert, reader restart, price sync, log trim.
+// Cron jobs: publisher (1 post per tick), webhook check, health alert, reader restart, price sync.
 import { getSettings, setSetting, logEvent, getState, getDaily, nowSec } from './db.js';
 import { tg, TgError, notifyOwner } from './telegram.js';
 import { addisNow, decideSound, buildButtons, inWindow, agoText, hhmmToMin } from './util.js';
@@ -11,7 +11,6 @@ export async function runCron(env, ctx) {
     ['health', healthCheck],
     ['kick', kickReader],
     ['prices', syncPricesJob],
-    ['trim', trimLog],
   ];
   for (const [name, fn] of jobs) {
     try { await fn(env); } catch (e) { await logEvent(env, 'error', `cron ${name}: ${e.message}`); }
@@ -212,8 +211,4 @@ async function syncPricesJob(env) {
   if (s.last_price_sync && nowSec() - s.last_price_sync < 3600) return;
   const { syncPrices } = await import('./answer.js');
   await syncPrices(env);
-}
-
-async function trimLog(env) {
-  await env.DB.prepare('DELETE FROM log WHERE id <= (SELECT MAX(id) FROM log) - 500').run();
 }

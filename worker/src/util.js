@@ -22,6 +22,13 @@ export function escapeHtml(s) {
     .replace(/>/g, '&gt;');
 }
 
+// Thousands commas: 12500 -> "12,500".
+export function formatPrice(n) {
+  const v = Math.round(Number(n));
+  if (!Number.isFinite(v)) return '0';
+  return String(v).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+}
+
 // "HH:MM" -> minutes since midnight (null if bad).
 export function hhmmToMin(s) {
   const m = /^(\d{1,2}):(\d{2})$/.exec(String(s ?? '').trim());

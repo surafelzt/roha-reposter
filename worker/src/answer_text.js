@@ -5,39 +5,6 @@
 const GREETING_AM = "ሰላም! 👋 እንኳን ወደ ROHA Tools በደህና መጡ 🔧\n\n📢 ቻናላችንን ይቀላቀሉ፦ t.me/rohatools\n🔍 የሚፈልጉትን ዕቃ እዚያ ያገኛሉ\n📸 ወይም የዕቃውን ስም ወይም ፎቶ እዚሁ ይላኩልን፣ ዋጋውን እንነግርዎታለን 💬";
 export const GREETING = { en: GREETING_AM, am: GREETING_AM };
 
-export const FOUND_HEAD = {
-  text: { en: "Here's what we have:", am: 'ያሉን ዕቃዎች፦' },
-  photo: { en: 'Is it one of these?', am: 'ከእነዚህ አንዱ ነው?' },
-};
-
-// {name} must already be HTML-escaped, {price} already formatted with commas.
-export const LINE = {
-  en: '• <b>{name}</b> — {price} ETB',
-  am: '• <b>{name}</b> — {price} ብር',
-};
-
-export const FOOTER = {
-  en: 'To order, reply here or call {phone_display} 📞',
-  am: 'ለማዘዝ እዚሁ ይጻፉልን ወይም በ{phone_display} ይደውሉ 📞',
-};
-
-export const NOT_FOUND = {
-  // Never say "we don't have it" (Surafel, 12 Dec 2026): ask the quantity, promise a price.
-  en: "How many pieces or what quantity do you need? 🔢\nWe'll get back to you with a price shortly 🙏",
-  am: 'ስንት ፍሬ ወይም ምን ያህል መጠን ይፈልጋሉ? 🔢\nዋጋውን በቅርቡ እንልክልዎታለን 🙏',
-};
-
-// Product is on the channel but has no price in the sheet. {links}: one "• name\nurl" line per post.
-export const POSTS_FOUND = {
-  en: "We have this 👇\n{links}\n\nHow many pieces do you need? 🔢 We'll get back to you with a price shortly, or call {phone_display} 📞",
-  am: 'ይህን ዕቃ አለን 👇\n{links}\n\nስንት ፍሬ ይፈልጋሉ? 🔢 ዋጋውን በቅርቡ እንልክልዎታለን፣ ወይም በ{phone_display} ይደውሉ 📞',
-};
-
-export const PHOTO_UNCLEAR = {
-  en: "We couldn't recognise the item in the photo. Please send its name.",
-  am: 'ፎቶው ላይ ያለውን ዕቃ መለየት አልቻልንም። እባክዎ የዕቃውን ስም ይላኩልን።',
-};
-
 export const LOCATION = {
   en: '📍 {address_en}\n📞 {phone_display}',
   am: '📍 {address_am}\n📞 {phone_display}',

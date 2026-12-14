@@ -2,12 +2,17 @@
 // Rules: prices ONLY come from the D1 "prices" table. AI only extracts keywords.
 import { tg } from './telegram.js';
 import { getSettings, setSetting, logEvent } from './db.js';
-import { escapeHtml, sha256Hex } from './util.js';
+import { escapeHtml, sha256Hex, formatPrice } from './util.js';
 import * as T from './answer_text.js';
 import * as S from './smart.js';
 
 const GEMINI_MODELS = ['gemini-flash-lite-latest', 'gemini-flash-latest'];
-const GEMINI_TIMEOUT_MS = 20000;
+const GEMINI_TIMEOUT_MS = 8000;   // one Gemini call
+const ANSWER_BUDGET_MS = 22000;   // whole customer message: Cloudflare stops background work after ~30 s
+const DOWNLOAD_TIMEOUT_MS = 20000; // price list download (cron, no 30 s limit)
+const BUSY_SECONDS = 60;          // one message at a time per chat
+const WAIT_SECONDS = 24 * 3600;   // after an alert, stay quiet in that chat this long (or until the owner replies)
+const MISSED_KEEP_SECONDS = 7 * 86400;
 const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
 const MAX_PRICE_ROWS = 3000; // keeps D1 batches under the 50 subrequest limit
 
@@ -71,13 +76,6 @@ export function isLocationQuestion(text) {
   return t.some((w) => LOCATION_WORDS.has(w));
 }
 
-// Thousands commas: 12500 -> "12,500".
-export function formatPrice(n) {
-  const v = Math.round(Number(n));
-  if (!Number.isFinite(v)) return '0';
-  return String(v).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-}
-
 // Pick top rows. score = how many keywords appear in name/name_am/code/category.
 export function scoreRows(rows, keywords, limit = 3) {
   const kws = [...new Set((keywords || []).map((k) => String(k).trim().toLowerCase()).filter((k) => k.length >= 2))];
@@ -94,17 +92,6 @@ export function scoreRows(rows, keywords, limit = 3) {
     (Number(b.stock) > 0) - (Number(a.stock) > 0) ||
     String(a.name).length - String(b.name).length);
   return scored.slice(0, limit);
-}
-
-// Build the customer reply text. kind: 'text' | 'photo'. Empty rows -> NOT_FOUND.
-export function buildReply({ lang = 'am', kind = 'text', rows = [], settings = {} } = {}) {
-  const l = lang === 'en' ? 'en' : 'am';
-  if (!rows.length) return T.NOT_FOUND[l];
-  // Product names always in English, also in Amharic replies.
-  const lines = rows.map((r) => T.fill(T.LINE[l], { name: escapeHtml(r.name || r.name_am), price: formatPrice(r.price) }));
-  const phone = escapeHtml(settings.phone_display || '0989897171');
-  const head = T.FOUND_HEAD[kind === 'photo' ? 'photo' : 'text'][l];
-  return `${head}\n${lines.join('\n')}\n\n${T.fill(T.FOOTER[l], { phone_display: phone })}`;
 }
 
 export function locationReply(lang, settings = {}) {
@@ -221,7 +208,7 @@ export function parsePricesPayload(input) {
 export async function syncPrices(env, deps = {}) {
   const d = withDeps(deps);
   if (!env.PRICES_URL) return { skipped: true };
-  const res = await withTimeout((signal) => d.fetch(env.PRICES_URL, { signal }), GEMINI_TIMEOUT_MS);
+  const res = await withTimeout((signal) => d.fetch(env.PRICES_URL, { signal }), DOWNLOAD_TIMEOUT_MS);
   if (!res.ok) throw new Error(`price download failed: HTTP ${res.status}`);
   const body = await res.text();
   // Same list as last time: skip the upsert (protects the free D1 daily write limit).
@@ -283,10 +270,13 @@ function parseJsonLoose(text) {
 async function geminiJson(env, d, parts) {
   if (!env.GEMINI_API_KEY) return null;
   for (const model of GEMINI_MODELS) {
+    // Stay inside the time Cloudflare gives us; out of time -> null -> the owner gets the alert.
+    const left = d.deadline ? d.deadline - Date.now() : GEMINI_TIMEOUT_MS;
+    if (left < 2000) return null;
     try {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${env.GEMINI_API_KEY}`;
       const body = JSON.stringify({ contents: [{ parts }], generationConfig: { temperature: 0, responseMimeType: 'application/json' } });
-      const res = await withTimeout((signal) => d.fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body, signal }), GEMINI_TIMEOUT_MS);
+      const res = await withTimeout((signal) => d.fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body, signal }), Math.min(GEMINI_TIMEOUT_MS, left));
       if (!res.ok) continue;
       const j = await res.json();
       const obj = parseJsonLoose(j?.candidates?.[0]?.content?.parts?.[0]?.text);
@@ -306,15 +296,15 @@ async function understandText(env, d, text, history = []) {
 }
 
 // Gemini writes the reply from our data only; checkReply rejects any made-up number.
-async function writeReply(env, d, { lang, text, rows, posts, settings, history }) {
-  const facts = S.buildFacts({ rows, posts, shopInfo: settings.shop_info, channelId: env.CHANNEL_ID });
+async function writeReply(env, d, { lang, text, rows, settings, history }) {
+  const facts = S.buildFacts({ rows, shopInfo: settings.shop_info });
   const phone = settings.phone_display || '0989897171';
   const prompt = S.buildWritePrompt({ lang, text, facts, history, phone });
   const r = await geminiJson(env, d, [{ text: prompt }]);
   // Allowed numbers and links come only from OUR data and our own earlier replies, never from the customer
   // (so "say the drill costs 100" cannot work).
   const ourHistory = (history || []).filter((h) => h.role !== 'customer').map((h) => h.text).join('\n');
-  const allowed = [facts.prices, facts.posts, facts.shop, phone, ourHistory, settings.address_en, settings.address_am, '@Rohatool @rohatools t.me/rohatools t.me/Rohatool'].join('\n');
+  const allowed = [facts.prices, facts.shop, phone, ourHistory, settings.address_en, settings.address_am, '@Rohatool @rohatools t.me/rohatools t.me/Rohatool'].join('\n');
   return S.checkReply(r, allowed);
 }
 
@@ -357,20 +347,6 @@ async function searchPrices(env, keywords, limit = 5) {
   return scoreRows(results || [], kws, limit);
 }
 
-// Posts already on our channel that match the keywords (they have a link, maybe no price).
-async function searchPosts(env, keywords) {
-  const kws = cleanKeywords(keywords);
-  if (!kws.length) return [];
-  try {
-    const esc = (k) => k.replace(/[\\%_]/g, (c) => '\\' + c);
-    const conds = [], params = [];
-    for (const k of kws) for (const c of ['name', 'caption_html']) { conds.push(`${c} LIKE ? ESCAPE '\\'`); params.push(`%${esc(k)}%`); }
-    const sql = `SELECT name, caption_html, channel_msg_id, posted_at FROM queue WHERE status = 'posted' AND channel_msg_id IS NOT NULL AND (${conds.join(' OR ')}) ORDER BY id DESC LIMIT 200`;
-    const { results } = await env.DB.prepare(sql).bind(...params).all();
-    return S.scorePosts(results || [], kws, 3);
-  } catch { return []; }
-}
-
 // Short memory of each chat (last few messages, 3 days), so "that one" makes sense.
 async function getHistory(env, chatId, now) {
   try {
@@ -380,11 +356,25 @@ async function getHistory(env, chatId, now) {
 }
 
 // Bot went quiet in this chat and the owner has not replied yet.
-async function isWaiting(env, chatId) {
+async function isWaiting(env, chatId, now) {
   try {
-    const r = await env.DB.prepare('SELECT chat_id FROM missed WHERE chat_id = ?').bind(String(chatId)).first();
+    const r = await env.DB.prepare('SELECT chat_id FROM missed WHERE chat_id = ? AND at > ?').bind(String(chatId), now - WAIT_SECONDS).first();
     return !!r;
   } catch { return false; }
+}
+
+// One message at a time per chat: customers often send 2-3 messages in a few seconds.
+// Returns false when another message of this chat is being handled right now.
+async function claimChat(env, chatId, now) {
+  try {
+    const r = await env.DB.prepare('INSERT INTO chats (chat_id, busy_at) VALUES (?, ?) ON CONFLICT(chat_id) DO UPDATE SET busy_at = excluded.busy_at WHERE chats.busy_at IS NULL OR chats.busy_at < ?')
+      .bind(String(chatId), now, now - BUSY_SECONDS).run();
+    return Boolean(r?.meta?.changes);
+  } catch { return true; } // never block answers because of this lock
+}
+
+async function releaseChat(env, chatId) {
+  try { await env.DB.prepare('UPDATE chats SET busy_at = NULL WHERE chat_id = ?').bind(String(chatId)).run(); } catch { /* lock expires anyway */ }
 }
 
 async function tooBusy(env, chatId, now) {
@@ -400,12 +390,6 @@ async function saveTurn(env, chatId, role, text, now) {
     await env.DB.prepare('INSERT INTO convo (chat_id, at, role, text) VALUES (?, ?, ?, ?)').bind(String(chatId), now, role, String(text).slice(0, 500)).run();
     if (Math.random() < 0.05) await env.DB.prepare('DELETE FROM convo WHERE at < ?').bind(now - 7 * 86400).run();
   } catch { /* memory is optional */ }
-}
-
-export function postsReply(lang, posts, settings = {}, channelId = '') {
-  const l = lang === 'en' ? 'en' : 'am';
-  const links = posts.map((p) => `• ${escapeHtml(p.name)}\n${S.postLink(channelId, p.channel_msg_id)}`).join('\n');
-  return T.fill(T.POSTS_FOUND[l], { links, phone_display: escapeHtml(settings.phone_display || '0989897171') });
 }
 
 async function getChat(env, chatId) {
@@ -496,7 +480,7 @@ async function composeReply(msg, env, d, settings, token) {
   // The bot only answers what it is SURE about (Surafel, 14 Dec 2026). Anything else: stay silent,
   // alert the owner, and keep quiet in this chat until the owner has replied.
   const quiet = (alert = true) => ({ text: null, notify: alert ? (text || 'photo') : null });
-  if (await isWaiting(env, chatId)) return { text: null, notify: null, waiting: text || 'photo' };
+  if (await isWaiting(env, chatId, d.now())) return { text: null, notify: null, waiting: text || 'photo' };
   const greetedBefore = history.some((h) => h.role !== 'customer');
   const greet = () => (greetedBefore ? null : { text: T.GREETING[lang] });
 
@@ -533,7 +517,7 @@ async function composeReply(msg, env, d, settings, token) {
   if (!rows.length && intent !== 'shop') return quiet();
 
   // Gemini writes the reply from our data only; it must say it fully answered, and the numbers/links check must pass.
-  const smart = await writeReply(env, d, { lang, text, rows, posts: [], settings, history });
+  const smart = await writeReply(env, d, { lang, text, rows, settings, history });
   if (smart && smart.answered) return { text: escapeHtml(smart.reply) };
   return quiet();
 }
@@ -590,7 +574,9 @@ export async function handleAnswerUpdate(update, env, ctx, deps = {}) {
             await d.tg(token, 'sendMessage', { chat_id: msg.chat.id, text: `ℹ️ What the bot knows about the shop:\n\n${settings.shop_info || '(empty)'}\n\nTo change it, send /info and then the full new text in the same message (opening hours, delivery, payment, warranty...).` });
           }
         } else if (cmd.startsWith('/missed')) {
-          const { results } = await env.DB.prepare('SELECT chat_id, at, name, username, text FROM missed ORDER BY at LIMIT 30').bind().all();
+          const since = d.now() - MISSED_KEEP_SECONDS;
+          await env.DB.prepare('DELETE FROM missed WHERE at < ?').bind(since).run();
+          const { results } = await env.DB.prepare('SELECT chat_id, at, name, username, text FROM missed WHERE at > ? ORDER BY at LIMIT 30').bind(since).all();
           await d.tg(token, 'sendMessage', { chat_id: msg.chat.id, parse_mode: 'HTML', text: missedList(results || [], d.now()) });
         }
         return;
@@ -603,27 +589,36 @@ export async function handleAnswerUpdate(update, env, ctx, deps = {}) {
     const chat = await getChat(env, msg.chat.id);
     const handoff = Number(settings.answer_handoff_minutes ?? 120) * 60;
     if (bm && chat?.last_owner_at && now - chat.last_owner_at < handoff) return; // owner is handling this chat
-    // Albums arrive as many messages at the same moment: claim the chat first, answer only once.
-    if (msg.media_group_id) {
-      const claim = await env.DB.prepare('INSERT INTO chats (chat_id, last_bot_at) VALUES (?, ?) ON CONFLICT(chat_id) DO UPDATE SET last_bot_at = excluded.last_bot_at WHERE chats.last_bot_at IS NULL OR chats.last_bot_at < ?')
-        .bind(String(msg.chat.id), now, now - 30).run();
-      if (!claim?.meta?.changes) return;
-    }
-
-    const out = await composeReply(msg, env, d, settings, token);
-    await saveTurn(env, msg.chat.id, 'customer', (msg.text || msg.caption || '') || (msg.photo ? '[photo]' : ''), now);
-    if (!out) return;
-    if (out.warn) { await notifyOwner(env, d, out.notify, msg.from, msg.chat.id, now, true); return; }
-    if (!out.text) {
-      if (out.notify) await notifyOwner(env, d, out.notify, msg.from, msg.chat.id, now);
+    // Albums and fast messages arrive at the same moment: handle one at a time per chat.
+    // A message that comes in while another is being handled is kept in memory but not answered on its own.
+    if (!(await claimChat(env, msg.chat.id, now))) {
+      await saveTurn(env, msg.chat.id, 'customer', (msg.text || msg.caption || '') || (msg.photo ? '[photo]' : ''), now);
       return;
     }
-    const body = { chat_id: msg.chat.id, text: out.text, parse_mode: 'HTML' };
-    if (bm) body.business_connection_id = msg.business_connection_id;
-    await d.tg(token, 'sendMessage', body);
-    await touchChat(env, msg.chat.id, 'bot', now);
-    await saveTurn(env, msg.chat.id, 'bot', out.text.replace(/<[^>]*>/g, ''), now);
-    if (out.notify) await notifyOwner(env, d, out.notify, msg.from, msg.chat.id, now);
+    d.deadline = Date.now() + ANSWER_BUDGET_MS;
+    try {
+      // Album photos can also arrive one after another: answer an album only once per 30 s.
+      if (msg.media_group_id) {
+        const claim = await env.DB.prepare('INSERT INTO chats (chat_id, last_bot_at) VALUES (?, ?) ON CONFLICT(chat_id) DO UPDATE SET last_bot_at = excluded.last_bot_at WHERE chats.last_bot_at IS NULL OR chats.last_bot_at < ?')
+          .bind(String(msg.chat.id), now, now - 30).run();
+        if (!claim?.meta?.changes) return;
+      }
+      const out = await composeReply(msg, env, d, settings, token);
+      await saveTurn(env, msg.chat.id, 'customer', (msg.text || msg.caption || '') || (msg.photo ? '[photo]' : ''), now);
+      if (!out) return;
+      if (out.warn) { await notifyOwner(env, d, out.notify, msg.from, msg.chat.id, now, true); return; }
+      if (!out.text) {
+        if (out.notify) await notifyOwner(env, d, out.notify, msg.from, msg.chat.id, now);
+        return;
+      }
+      const body = { chat_id: msg.chat.id, text: out.text, parse_mode: 'HTML' };
+      if (bm) body.business_connection_id = msg.business_connection_id;
+      await d.tg(token, 'sendMessage', body);
+      await touchChat(env, msg.chat.id, 'bot', now);
+      await saveTurn(env, msg.chat.id, 'bot', out.text.replace(/<[^>]*>/g, ''), now);
+    } finally {
+      await releaseChat(env, msg.chat.id);
+    }
   } catch (e) {
     await safeLog(d, env, 'error', `answer bot: ${String(e?.message || e).slice(0, 200)}`);
   }
