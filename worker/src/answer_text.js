@@ -44,7 +44,9 @@ export const LOCATION = {
 };
 
 export const UNDERSTAND_PROMPT = `You read one customer message sent to ROHA Tools, a hardware and power-tools shop in Addis Ababa. The message may be Amharic, English or mixed.
-Return ONLY JSON: {"intent":"price"|"search"|"shop"|"greeting"|"location"|"other","lang":"am"|"en","keywords":["..."],"keywords_am":["..."]}
+Return ONLY JSON: {"intent":"price"|"search"|"shop"|"greeting"|"location"|"owner"|"unclear"|"other","lang":"am"|"en","keywords":["..."],"keywords_am":["..."]}
+- intent "owner": wants to talk to the owner or a person, asks to be called back, negotiates, places an order, or anything a person must handle.
+- intent "unclear": you are not sure what the customer wants or which product they mean (half words, typos you cannot read, just a number like "1 sample"). When in doubt, use "unclear".
 - intent "shop": questions about the shop itself (delivery, payment, opening hours, warranty, wholesale...). "other": "ok", "thanks", "I'll come tomorrow" and similar.
 - lang: "am" if the customer writes Amharic, in Amharic letters OR in English letters (e.g. "selam", "sint new", "drill alachu?", "yet nachu"). "en" only for real English sentences. Only product or brand names -> "am".
 - keywords: 1-5 short English product words a shop list would use (brand, product type, size/model), e.g. ["bosch","drill","13mm"]. Translate Amharic product words to English.

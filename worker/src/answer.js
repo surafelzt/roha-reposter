@@ -379,6 +379,14 @@ async function getHistory(env, chatId, now) {
   } catch { return []; }
 }
 
+// Bot went quiet in this chat and the owner has not replied yet.
+async function isWaiting(env, chatId) {
+  try {
+    const r = await env.DB.prepare('SELECT chat_id FROM missed WHERE chat_id = ?').bind(String(chatId)).first();
+    return !!r;
+  } catch { return false; }
+}
+
 async function tooBusy(env, chatId, now) {
   try {
     const r = await env.DB.prepare("SELECT COUNT(*) AS n FROM convo WHERE chat_id = ? AND role = 'customer' AND at > ?").bind(String(chatId), now - 3600).first();
@@ -485,43 +493,49 @@ async function composeReply(msg, env, d, settings, token) {
   let lang = sure || (known?.lang === 'en' ? 'en' : 'am');
   if (sure && known?.lang !== sure) await touchChat(env, chatId, 'lang', sure);
 
+  // The bot only answers what it is SURE about (Surafel, 14 Dec 2026). Anything else: stay silent,
+  // alert the owner, and keep quiet in this chat until the owner has replied.
+  const quiet = (alert = true) => ({ text: null, notify: alert ? (text || 'photo') : null });
+  if (await isWaiting(env, chatId)) return { text: null, notify: null, waiting: text || 'photo' };
+  const greetedBefore = history.some((h) => h.role !== 'customer');
+  const greet = () => (greetedBefore ? null : { text: T.GREETING[lang] });
+
   if (!hasPhoto) {
-    if (isGreeting(text)) return { text: T.GREETING[lang] };
+    if (isGreeting(text)) return greet();
     if (isLocationQuestion(text)) return { text: locationReply(lang, settings) };
   }
 
-  let keywords = [], kind = 'text', intent = '';
+  let keywords = [], intent = '';
   if (hasPhoto) {
-    kind = 'photo';
     const p = await understandPhoto(env, d, token, msg.photo);
-    if (!p || !p.keywords.length) return { text: T.PHOTO_UNCLEAR[lang], notify: text || 'photo' };
+    if (!p || !p.keywords.length) return quiet();
     keywords = p.keywords;
     if (text) keywords = cleanKeywords([...keywords, ...fallbackKeywords(text)]);
   } else {
     const u = await understandText(env, d, text, history);
-    if (!sure && u && u.lang) {
+    if (!u) return quiet(); // Gemini down: don't guess
+    if (!sure && u.lang) {
       lang = u.lang;
       if (known?.lang !== lang) await touchChat(env, chatId, 'lang', lang);
     }
-    intent = u?.intent || '';
-    if (intent === 'greeting') return { text: T.GREETING[lang] };
+    intent = u.intent || '';
+    if (intent === 'greeting') return greet();
     if (intent === 'location') return { text: locationReply(lang, settings) };
-    // "ok thanks", "I'll come tomorrow"...: not a question, stay quiet (owner sees the chat).
-    if (u && intent === 'other' && !u.keywords.length) return null;
-    keywords = u && u.keywords.length ? u.keywords : (intent === 'shop' ? [] : fallbackKeywords(text));
-    if (u && u.keywords.length) keywords = cleanKeywords([...keywords, ...fallbackKeywords(text).filter((w) => /[ሀ-፿]/.test(w))]);
+    if (intent === 'owner' || intent === 'unclear') return quiet();
+    // "ok thanks", "I'll come tomorrow"...: not a question, stay quiet, no alert.
+    if (intent === 'other') return quiet(false);
+    keywords = u.keywords;
+    if (keywords.length) keywords = cleanKeywords([...keywords, ...fallbackKeywords(text).filter((w) => /[ሀ-፿]/.test(w))]);
+    if (intent !== 'shop' && !keywords.length) return quiet();
   }
   const rows = await searchPrices(env, keywords);
-  const posts = await searchPosts(env, keywords);
+  // Nothing in the price sheet and not a shop question: nothing sure to say.
+  if (!rows.length && intent !== 'shop') return quiet();
 
-  // 1) Smart reply written by Gemini from our data (checked for made-up numbers).
-  const smart = await writeReply(env, d, { lang, text, rows, posts, settings, history });
-  if (smart) return { text: escapeHtml(smart.reply), notify: smart.answered ? null : (text || 'photo') };
-
-  // 2) Gemini down or reply rejected: safe templates.
-  if (rows.length) return { text: buildReply({ lang, kind, rows: rows.slice(0, 3), settings }) };
-  if (posts.length) return { text: postsReply(lang, posts, settings, env.CHANNEL_ID), notify: text || 'photo' };
-  return { text: T.NOT_FOUND[lang], notify: text || 'photo' };
+  // Gemini writes the reply from our data only; it must say it fully answered, and the numbers/links check must pass.
+  const smart = await writeReply(env, d, { lang, text, rows, posts: [], settings, history });
+  if (smart && smart.answered) return { text: escapeHtml(smart.reply) };
+  return quiet();
 }
 
 export async function handleAnswerUpdate(update, env, ctx, deps = {}) {
@@ -600,6 +614,10 @@ export async function handleAnswerUpdate(update, env, ctx, deps = {}) {
     await saveTurn(env, msg.chat.id, 'customer', (msg.text || msg.caption || '') || (msg.photo ? '[photo]' : ''), now);
     if (!out) return;
     if (out.warn) { await notifyOwner(env, d, out.notify, msg.from, msg.chat.id, now, true); return; }
+    if (!out.text) {
+      if (out.notify) await notifyOwner(env, d, out.notify, msg.from, msg.chat.id, now);
+      return;
+    }
     const body = { chat_id: msg.chat.id, text: out.text, parse_mode: 'HTML' };
     if (bm) body.business_connection_id = msg.business_connection_id;
     await d.tg(token, 'sendMessage', body);
